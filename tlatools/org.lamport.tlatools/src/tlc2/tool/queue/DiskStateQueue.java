@@ -236,6 +236,13 @@ public class DiskStateQueue extends StateQueue {
 	}
 
 	public final void recover() throws IOException {
+		synchronized (this.cleaner) {
+			// The cleaner would delete the pool files of the checkpoint on disk, which a
+			// later recovery reads until this run's first checkpoint commits and
+			// deletes them itself.
+			this.cleaner.finished = true;
+			this.cleaner.notifyAll();
+		}
 		String filename = this.filePrefix + "queue.chkpt";
 		ValueInputStream vis = new ValueInputStream(filename);
 		this.len = vis.readLongNat();

@@ -231,6 +231,11 @@ public class DiskByteArrayQueue extends ByteArrayQueue {
 	}
 
 	public final void recover() throws IOException {
+		synchronized (this.cleaner) {
+			// See DiskStateQueue#recover.
+			this.cleaner.finished = true;
+			this.cleaner.notifyAll();
+		}
 		String filename = this.filePrefix + "queue.chkpt";
 	  	final BufferedDataInputStream vis = new BufferedDataInputStream(filename);
 		this.len = vis.readLong();

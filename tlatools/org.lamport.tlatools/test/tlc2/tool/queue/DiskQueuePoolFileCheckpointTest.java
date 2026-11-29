@@ -1,6 +1,7 @@
 package tlc2.tool.queue;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -42,30 +43,91 @@ public class DiskQueuePoolFileCheckpointTest {
 		TLCState.Empty = this.originalEmpty;
 	}
 
+	private static final Factory DISK_STATE_QUEUE = new Factory() {
+		public IStateQueue create(String dir) {
+			return new DiskStateQueue(dir);
+		}
+
+		public Object writer(IStateQueue queue) {
+			return ((DiskStateQueue) queue).writer;
+		}
+
+		public Thread cleaner(IStateQueue queue) {
+			return ((DiskStateQueue) queue).cleaner;
+		}
+	};
+
+	private static final Factory DISK_BYTE_ARRAY_QUEUE = new Factory() {
+		public IStateQueue create(String dir) {
+			return new DiskByteArrayQueue(dir);
+		}
+
+		public Object writer(IStateQueue queue) throws ReflectiveOperationException {
+			return field(DiskByteArrayQueue.class, "writer").get(queue);
+		}
+
+		public Thread cleaner(IStateQueue queue) throws ReflectiveOperationException {
+			return (Thread) field(DiskByteArrayQueue.class, "cleaner").get(queue);
+		}
+	};
+
 	@Test
 	public void testDiskStateQueueCheckpointWaitsForTheWriter() throws Exception {
-		assertCheckpointWaitsForTheWriter(new Factory() {
-			public IStateQueue create(String dir) {
-				return new DiskStateQueue(dir);
-			}
-
-			public Object writer(IStateQueue queue) {
-				return ((DiskStateQueue) queue).writer;
-			}
-		});
+		assertCheckpointWaitsForTheWriter(DISK_STATE_QUEUE);
 	}
 
 	@Test
 	public void testDiskByteArrayQueueCheckpointWaitsForTheWriter() throws Exception {
-		assertCheckpointWaitsForTheWriter(new Factory() {
-			public IStateQueue create(String dir) {
-				return new DiskByteArrayQueue(dir);
-			}
+		assertCheckpointWaitsForTheWriter(DISK_BYTE_ARRAY_QUEUE);
+	}
 
-			public Object writer(IStateQueue queue) throws ReflectiveOperationException {
-				return field(DiskByteArrayQueue.class, "writer").get(queue);
+	@Test
+	public void testRecoveredDiskStateQueueKeepsThePoolFilesOfItsCheckpoint() throws Exception {
+		assertRecoveredQueueKeepsThePoolFilesOfItsCheckpoint(DISK_STATE_QUEUE);
+	}
+
+	@Test
+	public void testRecoveredDiskByteArrayQueueKeepsThePoolFilesOfItsCheckpoint() throws Exception {
+		assertRecoveredQueueKeepsThePoolFilesOfItsCheckpoint(DISK_BYTE_ARRAY_QUEUE);
+	}
+
+	/**
+	 * A queue's cleaner deletes the pool files the queue has read once it is a
+	 * hundred files past the oldest, until the first checkpoint stops it. A
+	 * recovered queue starts reading at the oldest file of the checkpoint on
+	 * disk, which a later recovery reads again until the recovered run's own
+	 * checkpoint replaces it.
+	 */
+	private void assertRecoveredQueueKeepsThePoolFilesOfItsCheckpoint(final Factory factory) throws Exception {
+		final File dir = this.temporaryFolder.newFolder();
+		final int files = 110;
+		final int count = files * BUF;
+
+		final IStateQueue first = factory.create(dir.getAbsolutePath());
+		try {
+			enqueue(first, 0, count);
+			first.beginChkpt();
+			first.commitChkpt();
+		} finally {
+			first.finishAll();
+		}
+
+		final IStateQueue recovered = factory.create(dir.getAbsolutePath());
+		try {
+			recovered.recover();
+			final Thread cleaner = factory.cleaner(recovered);
+			cleaner.join(10000L);
+			assertFalse("The cleaner of a recovered queue still runs", cleaner.isAlive());
+			// Read more than a hundred pool files, and take no checkpoint.
+			for (int i = 0; i < (files - 5) * BUF; i++) {
+				assertEquals(i, recovered.dequeue().uid);
 			}
-		});
+			assertTrue("The checkpoint's first pool file is gone", new File(dir, "0").isFile());
+		} finally {
+			recovered.finishAll();
+		}
+
+		assertRecovers(factory, dir, 0, count);
 	}
 
 	/**
@@ -127,6 +189,8 @@ public class DiskQueuePoolFileCheckpointTest {
 		IStateQueue create(String dir) throws IOException;
 
 		Object writer(IStateQueue queue) throws ReflectiveOperationException;
+
+		Thread cleaner(IStateQueue queue) throws ReflectiveOperationException;
 	}
 
 	/**
