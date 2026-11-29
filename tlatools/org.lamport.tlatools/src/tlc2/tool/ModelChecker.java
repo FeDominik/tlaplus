@@ -27,6 +27,7 @@ import tlc2.tool.impl.CallStackTool;
 import tlc2.tool.liveness.LiveCheck;
 import tlc2.tool.queue.IStateQueue;
 import tlc2.util.IStateWriter;
+import tlc2.util.SetOfLong;
 import tlc2.util.SetOfStates;
 import tlc2.util.statistics.BucketStatistics;
 import tlc2.value.impl.BoolValue;
@@ -930,9 +931,28 @@ public class ModelChecker extends AbstractChecker
 				// See bug #22 "Recovering from a checkpoint silently breaks
 				// liveness checking" at
 				// https://github.com/tlaplus/tlaplus/issues/22
+				//
+				// Add the states that DoInitFunctor added when the run started, and
+				// no others: the states in the model, and of the states with one
+				// fingerprint, which SYMMETRY and VIEW make, the first one. A liveness
+				// graph keys a state by its fingerprint, but decides on the state
+				// itself which initial tableau nodes are consistent with it. Another
+				// state of the fingerprint would add pairs that the run never had and
+				// never explores, and so would a state that a CONSTRAINT excludes.
+				// The initial states come in the order in which they came at the
+				// start. The fingerprint set holds every state found by now and
+				// cannot tell which state of a fingerprint is the first, hence a set
+				// of the fingerprints of this enumeration.
+				final ITool liveTool = this.tool.noDebug();
+				final SetOfLong initFPs = new SetOfLong(1024);
             	this.tool.getInitStates(new IStateFunctor() {
 					public Object addElement(TLCState state) {
-						liveCheck.addInitState(tool, state, state.fingerPrint());
+						if (tool.isInModel(state)) {
+							final long fp = state.fingerPrint();
+							if (!initFPs.put(fp)) {
+								liveCheck.addInitState(liveTool, state, fp);
+							}
+						}
 						return true;
 					}
 				});
