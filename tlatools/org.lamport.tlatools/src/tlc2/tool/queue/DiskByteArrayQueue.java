@@ -8,6 +8,7 @@ package tlc2.tool.queue;
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.file.Files;
@@ -183,7 +184,15 @@ public class DiskByteArrayQueue extends ByteArrayQueue {
 			this.cleaner.finished = true;
 			this.cleaner.notifyAll();
 		}
-		
+		// The checkpoint names the pool files up to hiPool, and the writer may still
+		// be writing the last of them (see DiskStateQueue#beginChkpt).
+		try {
+			this.writer.ensureWritten();
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new InterruptedIOException("Interrupted while waiting for the state queue's pool file to be written.");
+		}
+
 		String filename = this.filePrefix + "queue.tmp";
 	  	final BufferedDataOutputStream vos = new BufferedDataOutputStream(filename);
 		vos.writeLong(this.len);

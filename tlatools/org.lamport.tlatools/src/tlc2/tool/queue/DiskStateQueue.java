@@ -9,6 +9,7 @@ import static tlc2.tool.queue.DiskStateQueue2TLA.trace;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 
 import tlc2.output.EC;
@@ -187,7 +188,16 @@ public class DiskStateQueue extends StateQueue {
 			this.cleaner.notifyAll();
 			// trace(Action.StartChkpt);
 		}
-		
+		// The checkpoint names the pool files up to hiPool, and the writer may still
+		// be writing the last of them. A kill after the commit of the checkpoint and
+		// before the end of that write would leave a checkpoint without the file.
+		try {
+			this.writer.ensureWritten();
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new InterruptedIOException("Interrupted while waiting for the state queue's pool file to be written.");
+		}
+
 		String filename = this.filePrefix + "queue.tmp";
 		ValueOutputStream vos = new ValueOutputStream(filename);
 		vos.writeLongNat(this.len);
