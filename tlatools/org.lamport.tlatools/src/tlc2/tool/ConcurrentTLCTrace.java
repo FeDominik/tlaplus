@@ -30,6 +30,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Random;
 
 import tlc2.TLCGlobals;
@@ -261,46 +262,69 @@ public class ConcurrentTLCTrace extends TLCTrace {
 		for (int j = 0; j < workers.length; j++) {
 			enums[j] = workers[j].elements();
 		}
-		return new Enumerator() {
-			private int idx = 0;
-			
-			@Override
-			public long nextPos() throws IOException {
-				if (idx >= workers.length) {
-					return -1L;
-				}
+		return new WorkersEnumerator(enums);
+	}
+
+	/**
+	 * The fingerprints in the trace file of one worker.
+	 */
+	interface FingerprintEnumerator {
+		boolean hasMoreFP() throws IOException;
+
+		long nextFP() throws IOException;
+
+		void close() throws IOException;
+	}
+
+	/**
+	 * Enumerates the fingerprints in the trace files of all workers, one file
+	 * after the other. A file without a record is passed over like any other:
+	 * worker 0 writes the initial states, and every other worker writes a record
+	 * only once it finds a new state, so that the file of any worker but the
+	 * first can be empty while the file of a later worker is not. Recovery
+	 * rebuilds the fingerprint set from this enumeration (see
+	 * tlc2.tool.fp.FPSet#recover(TLCTrace)).
+	 */
+	static final class WorkersEnumerator implements Enumerator {
+		private final FingerprintEnumerator[] enums;
+		private int idx = 0;
+
+		WorkersEnumerator(final FingerprintEnumerator[] enums) {
+			this.enums = enums;
+		}
+
+		@Override
+		public long nextPos() throws IOException {
+			while (idx < enums.length) {
 				if (enums[idx].hasMoreFP()) {
 					return 42L;
-				} else if (idx + 1 >= workers.length) {
-					return -1L;
-				} else {
-					idx = idx + 1;
-					return enums[idx].hasMoreFP() ? 42L : -1L;	
 				}
+				idx++;
 			}
+			return -1L;
+		}
 
-			@Override
-			public long nextFP() throws IOException {
-				if (!enums[idx].hasMoreFP()) {
-					idx = idx + 1;
-				}
-				return enums[idx].nextFP();
+		@Override
+		public long nextFP() throws IOException {
+			if (nextPos() == -1L) {
+				throw new NoSuchElementException("The trace files of the workers hold no further fingerprint.");
 			}
+			return enums[idx].nextFP();
+		}
 
-			@Override
-			public void close() throws IOException {
-				for (Worker.Enumerator enumerator : enums) {
-					enumerator.close();
-				}
+		@Override
+		public void close() throws IOException {
+			for (FingerprintEnumerator enumerator : enums) {
+				enumerator.close();
 			}
+		}
 
-			@Override
-			public void reset(long i) throws IOException {
-				idx = 0;
-			}
-		};
+		@Override
+		public void reset(long i) throws IOException {
+			idx = 0;
+		}
 	}
-	
+
 	public static class Record {
 		
         static Record getRecord(final TLCState state, final Worker[] workers) throws IOException {

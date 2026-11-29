@@ -378,7 +378,7 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		return new Enumerator();
 	}
 
-	public class Enumerator {
+	public class Enumerator implements ConcurrentTLCTrace.FingerprintEnumerator {
 
 		private final long len;
 		private final BufferedRandomAccessFile enumRaf;
