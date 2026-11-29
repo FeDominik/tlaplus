@@ -1350,6 +1350,13 @@ public class TLC {
             if (fromChkpt != null)
             {
                 // We must recover the intern var table as early as possible
+                if (new File(fromChkpt, ModelChecker.CHKPT_COMMIT_MARKER).exists())
+                {
+                    // A kill has cut the commit of this checkpoint short. The model
+                    // checker finishes it when it recovers, which is too late for
+                    // the intern table.
+                    UniqueString.internTbl.finishChkptCommit(fromChkpt);
+                }
                 UniqueString.internTbl.recover(fromChkpt);
             }
             FP64.Init(fpIndex);

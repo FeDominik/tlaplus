@@ -539,6 +539,14 @@ public abstract class AbstractDiskGraph {
 		}
 	}
 
+	/**
+	 * Finishes a commit that a kill has cut short, from the files alone (see
+	 * tlc2.tool.ModelChecker#CHKPT_COMMIT_MARKER).
+	 */
+	public final void finishChkptCommit() throws IOException {
+		FileUtil.finishChkptCommit(new File(this.chkptName + ".chkpt"), new File(this.chkptName + ".chkpt.tmp"));
+	}
+
 	public final void recover() throws IOException {
 		FileInputStream fis = new FileInputStream(chkptName + ".chkpt");
 		DataInputStream dis = new DataInputStream(new BufferedInputStream(fis));

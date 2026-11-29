@@ -245,6 +245,18 @@ public class ConcurrentTLCTrace extends TLCTrace {
 		new File(filename + ".chkpt").createNewFile();
 	}
 
+	/**
+	 * Finishes a commit that a kill has cut short, from the files alone (see
+	 * {@link ModelChecker#CHKPT_COMMIT_MARKER}).
+	 */
+	public void finishChkptCommit() throws IOException {
+		for (Worker worker : workers) {
+			worker.finishChkptCommit();
+		}
+		// See commitChkpt.
+		new File(filename + ".chkpt").createNewFile();
+	}
+
 	public void recover() throws IOException { 
 		// TODO Check that the number of disk .st files is >= workers.length. If it is
 		// lower, TLC runs with fewer workers than when the checkpoint was taken. Take

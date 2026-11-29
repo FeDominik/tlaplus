@@ -99,6 +99,11 @@ public final class MemFPSet1 extends FPSet {
     this.commitChkpt(this.filename);
   }
   
+  public final void finishChkptCommit() throws IOException {
+    FileUtil.finishChkptCommit(new File(this.chkptName(this.filename, "chkpt")),
+	new File(this.chkptName(this.filename, "tmp")));
+  }
+
   public final void recover(TLCTrace trace) throws IOException {
     this.recover(this.filename);
   }

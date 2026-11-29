@@ -139,6 +139,12 @@ public class NoOpLiveCheck implements ILiveCheck {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.ILiveCheck#finishChkptCommit()
+	 */
+	public void finishChkptCommit() throws IOException {
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#recover()
 	 */
 	public void recover() throws IOException {

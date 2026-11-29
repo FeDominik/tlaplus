@@ -230,6 +230,29 @@ public class DiskByteArrayQueue extends ByteArrayQueue {
 		}
 	}
 
+	/**
+	 * See DiskStateQueue#finishChkptCommit.
+	 */
+	public final void finishChkptCommit() throws IOException {
+		final File chkpt = new File(this.filePrefix + "queue.chkpt");
+		FileUtil.finishChkptCommit(chkpt, new File(this.filePrefix + "queue.tmp"));
+		if (!chkpt.exists()) {
+			return;
+		}
+		final BufferedDataInputStream vis = new BufferedDataInputStream(chkpt);
+		final int lowest;
+		try {
+			vis.readLong();
+			// The reader restarts on the file before loPool (see recover).
+			lowest = vis.readInt() - 1;
+		} finally {
+			vis.close();
+		}
+		DiskStateQueue.deletePoolFilesBelow(new File(this.filePrefix), lowest);
+		// A later commit of this queue deletes from here on.
+		this.lastLoPool = Math.max(this.lastLoPool, lowest);
+	}
+
 	public final void recover() throws IOException {
 		synchronized (this.cleaner) {
 			// See DiskStateQueue#recover.

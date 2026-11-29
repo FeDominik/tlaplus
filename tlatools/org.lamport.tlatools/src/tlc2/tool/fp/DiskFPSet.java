@@ -745,6 +745,13 @@ public abstract class DiskFPSet extends FPSet implements FPSetStatistic {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.fp.FPSet#finishChkptCommit()
+	 */
+	public final void finishChkptCommit() throws IOException {
+		// @see tlc2.tool.fp.DiskFPSet.commitChkpt()
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.fp.FPSet#recoverFP(long)
 	 */
 	public final void recoverFP(long fp) throws IOException {

@@ -176,6 +176,16 @@ public final class InternTable implements Serializable
         }
     }
 
+    /**
+     * Finishes a commit that a kill has cut short, from the files alone (see
+     * tlc2.tool.ModelChecker#CHKPT_COMMIT_MARKER).
+     */
+    public void finishChkptCommit(String filename) throws IOException
+    {
+        FileUtil.finishChkptCommit(new File(this.chkptName(filename, "chkpt")),
+                new File(this.chkptName(filename, "tmp")));
+    }
+
     public synchronized void recover(String filename) throws IOException
     {
         BufferedDataInputStream dis = new BufferedDataInputStream(this.chkptName(filename, "chkpt"));

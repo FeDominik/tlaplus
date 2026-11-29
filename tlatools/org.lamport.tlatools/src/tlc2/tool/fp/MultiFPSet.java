@@ -202,6 +202,15 @@ public class MultiFPSet extends FPSet {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.fp.FPSet#finishChkptCommit()
+	 */
+	public final void finishChkptCommit() throws IOException {
+		for (FPSet fpSet : sets) {
+			fpSet.finishChkptCommit();
+		}
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.fp.FPSet#recover()
 	 */
 	public final void recover(TLCTrace trace) throws IOException {

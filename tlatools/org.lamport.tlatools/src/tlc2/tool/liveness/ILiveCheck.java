@@ -117,6 +117,13 @@ public interface ILiveCheck {
 	void commitChkpt() throws IOException;
 
 	/**
+	 * Finishes a commit of {@link #commitChkpt()} that a kill has cut short, from
+	 * the files alone: commits each file whose new file still lies there (see
+	 * tlc2.tool.ModelChecker#CHKPT_COMMIT_MARKER).
+	 */
+	void finishChkptCommit() throws IOException;
+
+	/**
 	 * Flush any in-memory buffered data to the disk.  This is a no-op for implementations that are entirely in-memory.
 	 *
 	 * <p>This method has essentially no visible effect, since any disk files are private to this object and flushing

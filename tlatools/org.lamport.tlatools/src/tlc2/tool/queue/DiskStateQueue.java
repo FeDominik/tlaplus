@@ -235,6 +235,53 @@ public class DiskStateQueue extends StateQueue {
 		// trace(Action.CommitChkpt);
 	}
 
+	/**
+	 * Finishes a commit that a kill has cut short, from the files alone:
+	 * commitChkpt deletes the pool files that only the checkpoint before needed
+	 * and then replaces queue.chkpt. A kill among these steps leaves queue.tmp
+	 * and some of those pool files.
+	 */
+	public final void finishChkptCommit() throws IOException {
+		final File chkpt = new File(this.filePrefix + "queue.chkpt");
+		FileUtil.finishChkptCommit(chkpt, new File(this.filePrefix + "queue.tmp"));
+		if (!chkpt.exists()) {
+			return;
+		}
+		final ValueInputStream vis = new ValueInputStream(chkpt);
+		final int lowest;
+		try {
+			vis.readLongNat();
+			// The reader restarts on the file before loPool (see recover).
+			lowest = vis.readInt() - 1;
+		} finally {
+			vis.close();
+		}
+		deletePoolFilesBelow(new File(this.filePrefix), lowest);
+		// A later commit of this queue deletes from here on.
+		this.lastLoPool = Math.max(this.lastLoPool, lowest);
+	}
+
+	/**
+	 * Deletes the pool files of the queue in the given directory whose number is
+	 * lower than the given one. A pool file is a file named by its number alone.
+	 */
+	static void deletePoolFilesBelow(final File dir, final int lowest) throws IOException {
+		final File[] files = dir.listFiles();
+		if (files == null) {
+			throw new IOException("Cannot list the files of " + dir);
+		}
+		for (final File file : files) {
+			final String name = file.getName();
+			if (name.length() > 10 || !name.matches("[0-9]+") || !file.isFile()) {
+				continue;
+			}
+			final long number = Long.parseLong(name);
+			if (number < lowest && name.equals(Long.toString(number)) && !file.delete()) {
+				throw new IOException("Cannot delete the pool file " + file);
+			}
+		}
+	}
+
 	public final void recover() throws IOException {
 		synchronized (this.cleaner) {
 			// The cleaner would delete the pool files of the checkpoint on disk, which a

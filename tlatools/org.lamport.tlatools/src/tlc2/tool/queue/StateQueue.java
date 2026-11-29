@@ -439,6 +439,11 @@ public abstract class StateQueue implements IStateQueue {
 	public abstract void commitChkpt() throws IOException;
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.queue.IStateQueue#finishChkptCommit()
+	 */
+	public abstract void finishChkptCommit() throws IOException;
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.queue.IStateQueue#recover()
 	 */
 	public abstract void recover() throws IOException;

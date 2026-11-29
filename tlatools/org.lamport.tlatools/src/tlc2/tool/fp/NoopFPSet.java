@@ -95,6 +95,13 @@ public class NoopFPSet extends FPSet {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.fp.FPSet#finishChkptCommit()
+	 */
+	@Override
+	public void finishChkptCommit() throws IOException {
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.fp.FPSet#recover()
 	 */
 	@Override

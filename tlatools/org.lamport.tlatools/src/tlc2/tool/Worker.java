@@ -364,6 +364,14 @@ public final class Worker extends IdThread implements IWorker, INextStateFunctor
 		}
 	}
 
+	/**
+	 * Finishes a commit that a kill has cut short, from the files alone (see
+	 * {@link ModelChecker#CHKPT_COMMIT_MARKER}).
+	 */
+	public final synchronized void finishChkptCommit() throws IOException {
+		FileUtil.finishChkptCommit(new File(filename + ".chkpt"), new File(filename + ".tmp"));
+	}
+
 	public final void recover() throws IOException {
 		final DataInputStream dis = FileUtil.newDFIS(filename + ".chkpt");
 		final long filePos = dis.readLong();

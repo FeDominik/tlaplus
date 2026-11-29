@@ -80,6 +80,17 @@ public class CheckpointSettings {
 		Files.move(newChkpt.toPath(), oldChkpt.toPath(), StandardCopyOption.ATOMIC_MOVE);
 	}
 
+	/**
+	 * Finishes a commit that a kill has cut short, from the files alone (see
+	 * {@link ModelChecker#CHKPT_COMMIT_MARKER}): the move is atomic, so the
+	 * temporary sidecar lies there exactly if the move has not happened.
+	 */
+	public void finishChkptCommit() throws IOException {
+		if (checkpointSettingsFile(this.metadir, "tmp").exists()) {
+			commitChkpt();
+		}
+	}
+
 	private static File checkpointSettingsFile(String dir, String ext) {
 		return new File(dir, CHECKPOINT_SETTINGS_PREFIX + "." + ("tmp".equals(ext) ? "tmp.chkpt" : ext));
 	}

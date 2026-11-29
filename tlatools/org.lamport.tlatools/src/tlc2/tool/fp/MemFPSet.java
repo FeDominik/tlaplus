@@ -299,6 +299,11 @@ public class MemFPSet extends FPSet {
     this.commitChkpt(this.filename);
   }
     
+  final public void finishChkptCommit() throws IOException {
+    FileUtil.finishChkptCommit(new File(this.chkptName(this.filename, "chkpt")),
+	new File(this.chkptName(this.filename, "tmp")));
+  }
+
   final public void recover(TLCTrace trace) throws IOException {
     this.recover(this.filename);
   }

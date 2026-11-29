@@ -219,6 +219,22 @@ public class FileUtil
 		Files.move(new File(sourceName).toPath(), new File(targetName).toPath(), StandardCopyOption.REPLACE_EXISTING);
 	}
 
+	/**
+	 * Finishes the commit of one file of a checkpoint, which a kill may have cut
+	 * short: the commit deletes the committed file and renames the new file over
+	 * it. Where the new file still lies there, the rename has not happened, so
+	 * this deletes what is left of the committed file and renames the new one.
+	 * Where it is gone, the file has committed and nothing is done.
+	 * 
+	 * @param chkpt the committed file of the checkpoint
+	 * @param tmp   the file its begin wrote
+	 */
+	public static void finishChkptCommit(final File chkpt, final File tmp) throws IOException {
+		if (tmp.exists() && ((chkpt.exists() && !chkpt.delete()) || !tmp.renameTo(chkpt))) {
+			throw new IOException("Cannot finish the commit of the checkpoint file " + chkpt);
+		}
+	}
+
     /**
      * Determine the MetaDir to use.
      *

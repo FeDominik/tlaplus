@@ -111,6 +111,14 @@ public abstract class FPSet implements FPSetRMI
      */
     public abstract void commitChkpt() throws IOException;
 
+    /**
+     * Finishes a commit of {@link #commitChkpt()} that a kill has cut short, from
+     * the files alone: commits each file whose new file still lies there (see
+     * tlc2.tool.ModelChecker#CHKPT_COMMIT_MARKER). A set whose commitChkpt() does
+     * nothing has nothing to finish.
+     */
+    public abstract void finishChkptCommit() throws IOException;
+
     /* (non-Javadoc)
      * @see tlc2.tool.distributed.fp.FPSetRMI#recover()
      */

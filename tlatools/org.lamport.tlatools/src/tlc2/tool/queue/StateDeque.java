@@ -60,6 +60,11 @@ public class StateDeque extends StateQueue {
 	}
 
 	@Override
+	public void finishChkptCommit() throws IOException {
+		// No checkpoint of this queue exists whose commit could be cut.
+	}
+
+	@Override
 	public void recover() throws IOException {
 		beginChkpt();
 	}

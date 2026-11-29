@@ -445,6 +445,15 @@ public class LiveCheck implements ILiveCheck {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.ILiveCheck#finishChkptCommit()
+	 */
+	public void finishChkptCommit() throws IOException {
+		for (int i = 0; i < checker.length; i++) {
+			checker[i].getDiskGraph().finishChkptCommit();
+		}
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#recover()
 	 */
 	public void recover() throws IOException {

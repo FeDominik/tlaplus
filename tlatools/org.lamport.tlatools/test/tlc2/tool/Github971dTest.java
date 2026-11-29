@@ -180,6 +180,10 @@ public class Github971dTest extends ModelCheckerTestCase {
 					inner.commitChkpt();
 				}
 
+				public void finishChkptCommit() throws IOException {
+					inner.finishChkptCommit();
+				}
+
 				public void recover() throws IOException {
 					inner.recover();
 				}

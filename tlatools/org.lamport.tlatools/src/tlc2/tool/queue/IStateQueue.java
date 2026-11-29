@@ -114,6 +114,14 @@ public interface IStateQueue {
 
 	public abstract void commitChkpt() throws IOException;
 
+	/**
+	 * Finishes a commit of {@link #commitChkpt()} that a kill has cut short, from
+	 * the files alone: commits the file of the checkpoint if its new file still
+	 * lies there, and deletes whatever else the commit deletes (see
+	 * tlc2.tool.ModelChecker#CHKPT_COMMIT_MARKER).
+	 */
+	public abstract void finishChkptCommit() throws IOException;
+
 	public abstract void recover() throws IOException;
 
 	public abstract boolean isEmpty();

@@ -100,6 +100,11 @@ public final class MemStateQueue extends StateQueue {
     }
   }
   
+  public final void finishChkptCommit() throws IOException {
+    FileUtil.finishChkptCommit(new File(this.diskdir + FileUtil.separator + "queue.chkpt"),
+	new File(this.diskdir + FileUtil.separator + "queue.tmp"));
+  }
+
   public final void recover() throws IOException {
     String filename = this.diskdir + FileUtil.separator + "queue.chkpt";
     ValueInputStream vis = new ValueInputStream(filename);

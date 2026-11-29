@@ -999,6 +999,13 @@ public class LiveCheck1 implements ILiveCheck {
 	}
 
 	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.ILiveCheck#finishChkptCommit()
+	 */
+	public void finishChkptCommit() throws IOException {
+		// Intentional no op - LiveCheck1 has no disk files.
+	}
+
+	/* (non-Javadoc)
 	 * @see tlc2.tool.liveness.ILiveCheck#recover()
 	 */
 	public void recover() throws IOException {

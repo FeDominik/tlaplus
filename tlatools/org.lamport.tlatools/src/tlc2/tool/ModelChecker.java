@@ -55,6 +55,31 @@ public class ModelChecker extends AbstractChecker
 	public static final boolean VETO_CLEANUP = Boolean.getBoolean(ModelChecker.class.getName() + ".vetoCleanup");
 
 	/**
+	 * The name of the file in the checkpoint directory that makes the commits of
+	 * all parts of a checkpoint one commit. Each part (the state queue, the
+	 * traces, the fingerprint set, the intern table, the liveness graphs and the
+	 * settings) commits by replacing its file of the checkpoint before with the
+	 * file it has written for this one, so a kill among these commits would leave
+	 * parts of two checkpoints. {@link #checkpoint()} creates this file once every
+	 * part has written its new file and before the first part commits, and deletes
+	 * it after the last commit. From its creation on the new checkpoint counts: a
+	 * recovery that finds the file finishes the commits the kill left undone
+	 * before it reads a part. A recovery that does not find it reads the committed
+	 * files, which are the whole checkpoint before or the whole new one.
+	 */
+	public static final String CHKPT_COMMIT_MARKER = "chkpt.commit";
+
+	/**
+	 * For tests only, null otherwise: {@link #checkpoint()} passes it the number
+	 * of the step of its commit that has just ended, at which a test cuts the
+	 * checkpoint. 0: every part has written its new file. 1: the marker is
+	 * written. 2 to 7: the state queue, the traces, the fingerprint set, the
+	 * intern table, the liveness graphs, the settings have committed. 8: the
+	 * marker is deleted.
+	 */
+	static volatile java.util.function.IntConsumer checkpointObserver = null;
+
+	/**
 	 * Versioned sidecar written next to the other checkpoint files. Legacy
 	 * checkpoints simply do not have this file.
 	 */
@@ -758,6 +783,10 @@ public class ModelChecker extends AbstractChecker
 	protected void checkpoint() throws IOException {
 		// start checkpointing:
        	MP.printMessage(EC.TLC_CHECKPOINT_START, this.metadir);
+		// A marker stands here only if a commit of an earlier checkpoint threw.
+		// Its checkpoint counts, and no marker may stand over the new files of two
+		// checkpoints, so finish its commits before any part writes a new file.
+		this.finishChkptCommit();
 		this.theStateQueue.beginChkpt();
 		this.trace.beginChkpt();
 		this.theFPSet.beginChkpt();
@@ -772,17 +801,68 @@ public class ModelChecker extends AbstractChecker
 		// Resume the workers' state-space exploration, which potentially mutates
 		// the intern table and liveness graph.
 		this.theStateQueue.resumeAll();
-		// commit checkpoint:
+		chkptStepDone(0);
+		// commit checkpoint: Every part has written its new file. From the marker
+		// on the new checkpoint counts (see CHKPT_COMMIT_MARKER).
+		final File marker = new File(this.metadir, CHKPT_COMMIT_MARKER);
+		if (!marker.createNewFile()) {
+			throw new IOException("ModelChecker.checkpoint: cannot create " + marker);
+		}
+		chkptStepDone(1);
 		this.theStateQueue.commitChkpt();
+		chkptStepDone(2);
 		this.trace.commitChkpt();
+		chkptStepDone(3);
 		this.theFPSet.commitChkpt();
+		chkptStepDone(4);
 		UniqueString.internTbl.commitChkpt(this.metadir);
+		chkptStepDone(5);
 		if (this.checkLiveness)
 		{
 			liveCheck.commitChkpt();
 		}
+		chkptStepDone(6);
 		this.checkpointSettings.commitChkpt();
+		chkptStepDone(7);
+		if (!marker.delete()) {
+			throw new IOException("ModelChecker.checkpoint: cannot delete " + marker);
+		}
+		chkptStepDone(8);
     	MP.printMessage(EC.TLC_CHECKPOINT_END);
+	}
+
+	private static void chkptStepDone(final int step) {
+		final java.util.function.IntConsumer observer = checkpointObserver;
+		if (observer != null) {
+			observer.accept(step);
+		}
+	}
+
+	/**
+	 * Finishes the commits of a checkpoint whose marker stands in the checkpoint
+	 * directory (see {@link #CHKPT_COMMIT_MARKER}), and deletes the marker. Each
+	 * part finishes its commit from the files alone, file by file: it replaces a
+	 * committed file only where the new file still lies there, since a part
+	 * whose new file is gone has committed. The intern table of a recovery has
+	 * finished its commit before (see TLC#process).
+	 */
+	private void finishChkptCommit() throws IOException {
+		final File marker = new File(this.metadir, CHKPT_COMMIT_MARKER);
+		if (!marker.exists()) {
+			return;
+		}
+		this.theStateQueue.finishChkptCommit();
+		this.trace.finishChkptCommit();
+		this.theFPSet.finishChkptCommit();
+		UniqueString.internTbl.finishChkptCommit(this.metadir);
+		if (this.checkLiveness)
+		{
+			liveCheck.finishChkptCommit();
+		}
+		this.checkpointSettings.finishChkptCommit();
+		if (!marker.delete()) {
+			throw new IOException("ModelChecker.finishChkptCommit: cannot delete " + marker);
+		}
 	}
 
 	public void forceLiveCheck() {
@@ -832,6 +912,9 @@ public class ModelChecker extends AbstractChecker
         {
             // We recover from previous checkpoint.
             MP.printMessage(EC.TLC_CHECKPOINT_RECOVER_START, this.fromChkpt);
+            // A kill among the commits of the checkpoint has left its marker: the
+            // checkpoint counts, and its commits are finished before a part is read.
+            this.finishChkptCommit();
             // Warn before trace, queue, or fingerprint restoration. A later
             // recovery failure (for example a different worker layout) must not
             // hide the fact that the requested settings do not match.
