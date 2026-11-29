@@ -50,10 +50,10 @@ public class TableauDiskGraphTest extends DiskGraphTest {
 	
 	
 	/* (non-Javadoc)
-	 * @see tlc2.tool.liveness.DiskGraphTest#getDiskGraph()
+	 * @see tlc2.tool.liveness.DiskGraphTest#getDiskGraph(java.lang.String)
 	 */
-	protected AbstractDiskGraph getDiskGraph() throws IOException {
-		return new TableauDiskGraph(createTempDirectory().getAbsolutePath(), NUMBER_OF_SOLUTIONS, GRAPH_STATS);
+	protected AbstractDiskGraph getDiskGraph(final String metadir) throws IOException {
+		return new TableauDiskGraph(metadir, NUMBER_OF_SOLUTIONS, GRAPH_STATS);
 	}
 	
 	@Override
@@ -577,8 +577,90 @@ public class TableauDiskGraphTest extends DiskGraphTest {
 
 		dg.recordNode(fp, t);
 		assertTrue(dg.isDone(fp));
-		
+
 		dg.recordNode(fp, u);
 		assertTrue(dg.isDone(fp));
+	}
+
+	/*
+	 * A checkpoint has to hold the part of the node pointer table that the
+	 * pointer file does not: the nodes that have been recorded but not been
+	 * added yet (the nodes of the states that are still in the state queue),
+	 * and the fingerprints that are done without a node. A graph that recovers
+	 * without them adds no node for a recorded state when TLC explores it
+	 * (TableauLiveChecker#addNextState only creates the nodes it finds in the
+	 * table), and does not know that a done state is done.
+	 *
+	 * Contrary to testLookupExistingNodeWithTidx, the checkpoint is recovered
+	 * by a second graph, as in a TLC that starts with -recover: the table of
+	 * the graph that wrote the checkpoint still holds what recovery has to
+	 * bring back.
+	 */
+	@Test
+	public void testRecoverRecordedNodesAndDoneFingerprints() throws IOException {
+		final String metadir = createTempDirectory().getAbsolutePath();
+
+		final long explored = 1L; // done, its node is on disk
+		final long queued = 2L; // successor of explored, not done
+		final long doneNoNode = 3L; // done, no node recorded
+		final long doneNotAdded = 4L; // done, a node recorded but not added
+		final long queuedInit = 5L; // an initial state that is not done
+
+		TableauDiskGraph dg = (TableauDiskGraph) getDiskGraph(metadir);
+		dg.addInitNode(explored, 0);
+		dg.recordNode(explored, 0);
+		dg.addInitNode(queuedInit, 0);
+		dg.recordNode(queuedInit, 0);
+
+		// What TableauLiveChecker#addNextState does for explored.
+		dg.setDone(explored);
+		final GraphNode node = dg.getNode(explored, 0);
+		node.addTransition(queued, 0, NUMBER_OF_SOLUTIONS, NUMBER_OF_ACTIONS, NO_ACTIONS, NUMBER_OF_ACTIONS, 2);
+		dg.recordNode(queued, 0);
+		node.addTransition(queued, 1, NUMBER_OF_SOLUTIONS, NUMBER_OF_ACTIONS, NO_ACTIONS, NUMBER_OF_ACTIONS, 1);
+		dg.recordNode(queued, 1);
+		dg.addNode(node);
+
+		dg.setDone(doneNoNode);
+
+		dg.setDone(doneNotAdded);
+		dg.recordNode(doneNotAdded, 0);
+
+		dg.beginChkpt();
+		dg.commitChkpt();
+		dg.close();
+
+		// What ModelChecker#recover does.
+		dg = (TableauDiskGraph) getDiskGraph(metadir);
+		dg.addInitNode(explored, 0);
+		dg.recordNode(explored, 0);
+		dg.addInitNode(queuedInit, 0);
+		dg.recordNode(queuedInit, 0);
+		dg.recover();
+
+		assertTrue(dg.isDone(explored));
+		assertTrue(dg.getPtr(explored, 0) >= 0);
+		final GraphNode recovered = dg.getNode(explored, 0);
+		assertEquals(2, recovered.succSize());
+		assertTrue(recovered.transExists(queued, 0));
+		assertTrue(recovered.transExists(queued, 1));
+
+		// The two nodes of queued are known, and queued is still to be done.
+		assertTrue(dg.getPtr(queued, 0) != -1);
+		assertTrue(dg.getPtr(queued, 1) != -1);
+		assertFalse(dg.isDone(queued));
+		// TableauLiveChecker#addNextState gets both nodes to create.
+		final int[] nodes = dg.getNodesByLoc(dg.setDone(queued));
+		assertEquals(2 + 2 * dg.getElemLength(), nodes.length);
+		assertEquals(0, TableauNodePtrTable.getTidx(nodes, 2));
+		assertEquals(1, TableauNodePtrTable.getTidx(nodes, 2 + dg.getElemLength()));
+
+		assertTrue(dg.isDone(doneNoNode));
+
+		assertTrue(dg.isDone(doneNotAdded));
+		assertTrue(dg.getPtr(doneNotAdded, 0) != -1);
+
+		assertFalse(dg.isDone(queuedInit));
+		assertTrue(dg.getPtr(queuedInit, 0) != -1);
 	}
 }

@@ -26,6 +26,9 @@
 
 package tlc2.tool.liveness;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.Map;
 
@@ -226,6 +229,91 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 			int tidx = this.nodePtrRAF.readInt();
 			long loc = this.nodePtrRAF.readLongNat();
 			aTable.put(fp, tidx, loc);
+		}
+	}
+
+	/**
+	 * The node-pointer file holds the nodes that have been added to this graph
+	 * ({@link AbstractDiskGraph#addNode(GraphNode)}). The table holds two more
+	 * kinds of records, in memory only, that a checkpoint has to include:
+	 * <ul>
+	 * <li>The nodes that have been recorded
+	 * ({@link TableauDiskGraph#recordNode(long, int)}) but not been added yet.
+	 * These are mostly the nodes of the states that are still in the state
+	 * queue. When such a state is explored, TableauLiveChecker#addNextState
+	 * adds the nodes that the table holds for the state, and no others.
+	 * Without them, a state explored after a recovery gets no node, nothing is
+	 * recorded for its successors, and the graph stops growing.</li>
+	 * <li>The fingerprints that are done without a node
+	 * ({@link TableauDiskGraph#setDone(long)}). When a node of such a state is
+	 * recorded later, TableauLiveChecker#addNextState has to explore the node
+	 * right away because the state is not going to be explored again.</li>
+	 * </ul>
+	 * <p>
+	 * For each record of the table that is done without a node or that has
+	 * negative elements ({@link TableauNodePtrTable#UNDONE} or
+	 * {@link TableauNodePtrTable#DONE}; file pointers and the links of the
+	 * SCC search are not negative), this writes the number of such elements,
+	 * the fingerprint, and each such element with its tableau index. A count
+	 * of -1 ends the list.
+	 * <p>
+	 * The table must not change meanwhile. ModelChecker#checkpoint calls
+	 * this while the workers are suspended.
+	 *
+	 * @see tlc2.tool.liveness.AbstractDiskGraph#writeNodePtrTbl(java.io.DataOutputStream)
+	 */
+	protected void writeNodePtrTbl(final DataOutputStream dos) throws IOException {
+		final int size = this.nodePtrTbl.getSize();
+		final int elemLength = this.nodePtrTbl.getElemLength();
+		for (int loc = 0; loc < size; loc++) {
+			final int[] nodes = this.nodePtrTbl.getNodesByLoc(loc);
+			if (nodes == null) {
+				continue;
+			}
+			int cnt = 0;
+			for (int i = 2; i < nodes.length; i += elemLength) {
+				if (TableauNodePtrTable.getElem(nodes, i) < 0) {
+					cnt++;
+				}
+			}
+			if (cnt == 0 && nodes.length > 2) {
+				// All elements are in the node-pointer file.
+				continue;
+			}
+			dos.writeInt(cnt);
+			dos.writeLong(TableauNodePtrTable.getKey(nodes));
+			for (int i = 2; i < nodes.length; i += elemLength) {
+				final long elem = TableauNodePtrTable.getElem(nodes, i);
+				if (elem < 0) {
+					dos.writeInt(TableauNodePtrTable.getTidx(nodes, i));
+					dos.writeLong(elem);
+				}
+			}
+		}
+		dos.writeInt(-1);
+	}
+
+	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.AbstractDiskGraph#readNodePtrTbl(java.io.DataInputStream)
+	 */
+	protected void readNodePtrTbl(final DataInputStream dis) throws IOException {
+		int cnt;
+		try {
+			cnt = dis.readInt();
+		} catch (EOFException e) {
+			// A checkpoint of a TLC that predates writeNodePtrTbl ends here.
+			return;
+		}
+		while (cnt != -1) {
+			final long fp = dis.readLong();
+			if (cnt == 0) {
+				this.nodePtrTbl.setDone(fp);
+			}
+			for (int i = 0; i < cnt; i++) {
+				final int tidx = dis.readInt();
+				this.nodePtrTbl.put(fp, tidx, dis.readLong());
+			}
+			cnt = dis.readInt();
 		}
 	}
 

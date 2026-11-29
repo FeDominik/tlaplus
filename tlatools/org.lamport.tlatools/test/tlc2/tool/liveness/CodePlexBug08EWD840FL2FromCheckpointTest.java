@@ -119,7 +119,11 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 		assertTrue(recorder.recordedWithStringValue(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "FalseLiveness2"));
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
-		assertNodeAndPtrSizes(54038132L, 831296L);
+		// The file positions of the checkpoint: Recovery discards what TLC
+		// wrote after the checkpoint (in checkpoint.zip, the two files are
+		// 54038132 and 831296 bytes long), and a checkpoint of this age does
+		// not have the nodes of the states on the queue (Github issue #1527).
+		assertNodeAndPtrSizes(50347984L, 775408L);
 		
 		// Assert the error trace
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));

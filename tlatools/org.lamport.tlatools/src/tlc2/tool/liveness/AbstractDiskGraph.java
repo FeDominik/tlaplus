@@ -5,6 +5,8 @@
 
 package tlc2.tool.liveness;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedWriter;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -521,9 +523,10 @@ public abstract class AbstractDiskGraph {
 		this.nodeRAF.flush();
 		this.nodePtrRAF.flush();
 		FileOutputStream fos = new FileOutputStream(this.chkptName + ".chkpt.tmp");
-		DataOutputStream dos = new DataOutputStream(fos);
+		DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(fos));
 		dos.writeLong(this.nodeRAF.getFilePointer());
 		dos.writeLong(this.nodePtrRAF.getFilePointer());
+		this.writeNodePtrTbl(dos);
 		dos.close();
 		fos.close();
 	}
@@ -538,15 +541,43 @@ public abstract class AbstractDiskGraph {
 
 	public final void recover() throws IOException {
 		FileInputStream fis = new FileInputStream(chkptName + ".chkpt");
-		DataInputStream dis = new DataInputStream(fis);
+		DataInputStream dis = new DataInputStream(new BufferedInputStream(fis));
 		long nodeRAFPos = dis.readLong();
 		long nodePtrRAFPos = dis.readLong();
+
+		this.makeNodePtrTbl(nodePtrRAFPos);
+		this.readNodePtrTbl(dis);
 		dis.close();
 		fis.close();
 
-		this.makeNodePtrTbl(nodePtrRAFPos);
+		// Discard the nodes that TLC added after the checkpoint. They are not
+		// part of the recovered graph, but makeNodePtrTbl() reads the
+		// node-pointer file up to its end.
+		this.nodeRAF.setLength(nodeRAFPos);
+		this.nodePtrRAF.setLength(nodePtrRAFPos);
 		this.nodeRAF.seek(nodeRAFPos);
 		this.nodePtrRAF.seek(nodePtrRAFPos);
+	}
+
+	/**
+	 * Writes to the checkpoint the part of the in-memory node-pointer table
+	 * that {@link AbstractDiskGraph#makeNodePtrTbl(long)} cannot re-create from
+	 * the node-pointer file.
+	 *
+	 * @see AbstractDiskGraph#readNodePtrTbl(DataInputStream)
+	 */
+	protected void writeNodePtrTbl(final DataOutputStream dos) throws IOException {
+		// By default, the node-pointer file holds all of the table.
+	}
+
+	/**
+	 * Reads what {@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}
+	 * wrote into the in-memory node-pointer table. Called by
+	 * {@link AbstractDiskGraph#recover()} after the table has been created
+	 * from the node-pointer file.
+	 */
+	protected void readNodePtrTbl(final DataInputStream dis) throws IOException {
+		// See writeNodePtrTbl.
 	}
 
 	/**

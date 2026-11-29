@@ -52,7 +52,11 @@ public class DiskGraphTest {
 	protected AbstractDiskGraph getDiskGraph() throws IOException {
 		// Have to use dedicated folder for each test. Otherwise tests interfere
 		// with each other (e.g. test A reads the disk file of test B)
-		return new DiskGraph(createTempDirectory().getAbsolutePath(), NUMBER_OF_SOLUTIONS, GRAPH_STATS);
+		return getDiskGraph(createTempDirectory().getAbsolutePath());
+	}
+
+	protected AbstractDiskGraph getDiskGraph(final String metadir) throws IOException {
+		return new DiskGraph(metadir, NUMBER_OF_SOLUTIONS, GRAPH_STATS);
 	}
 	
 	protected int getTableauIndex() {
@@ -318,5 +322,36 @@ public class DiskGraphTest {
 			// Make sure it is the correct RuntimeException
 			assertEquals("Couldn't re-create liveness trace (path) starting at: 5 and tidx: " + tidx, e.getMessage());
 		}
+	}
+
+	/*
+	 * TLC keeps adding nodes after it has written a checkpoint. If it does
+	 * not get to the next checkpoint, the graph's files end with nodes that
+	 * are not part of the last checkpoint. Recovery has to discard them
+	 * because makeNodePtrTbl(), with which a liveness check starts, reads the
+	 * pointer file up to its end.
+	 */
+	@Test
+	public void testRecoverDiscardsNodesAddedAfterCheckpoint() throws IOException {
+		final String metadir = createTempDirectory().getAbsolutePath();
+		final int tidx = getTableauIndex();
+
+		AbstractDiskGraph dg = getDiskGraph(metadir);
+		dg.addNode(new GraphNode(1L, tidx));
+		dg.beginChkpt();
+		dg.commitChkpt();
+		final long sizeAtCheckpoint = dg.getSizeOnDisk();
+		dg.addNode(new GraphNode(2L, tidx));
+		dg.close();
+
+		// A second graph recovers the checkpoint, as in a TLC that starts
+		// with -recover.
+		dg = getDiskGraph(metadir);
+		dg.recover();
+		assertEquals(sizeAtCheckpoint, dg.getSizeOnDisk());
+
+		dg.makeNodePtrTbl();
+		assertTrue(dg.getPtr(1L, tidx) >= 0);
+		assertEquals(-1L, dg.getPtr(2L, tidx));
 	}
 }
