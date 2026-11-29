@@ -5,11 +5,14 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import tlc2.TLC;
@@ -17,6 +20,7 @@ import tlc2.TLCGlobals;
 import tlc2.module.TLCGetSet;
 import tlc2.output.EC;
 import tlc2.output.MP;
+import tlc2.tool.CheckpointSettings.NotCheckpointed;
 import tlc2.tool.coverage.CostModelCreator;
 import tlc2.tool.liveness.AddAndCheckLiveCheck;
 import tlc2.tool.liveness.ILiveCheck;
@@ -34,6 +38,7 @@ import tlc2.value.RandomEnumerableValues;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.IntValue;
+import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.RecordValue;
 import tlc2.value.impl.StringValue;
 import tlc2.value.impl.TupleValue;
@@ -77,6 +82,20 @@ public abstract class AbstractChecker
      * Timestamp of when model checking started.
      */
 	protected final long startTime;
+	/**
+	 * What this run has set or made that no part of a checkpoint holds, a bit per
+	 * {@link NotCheckpointed#ordinal()}, which only ever grows. Each checkpoint
+	 * records it, and a recovery refuses a checkpoint that records any (see
+	 * {@link CheckpointSettings}). It belongs to the run, not to the JVM, which
+	 * can run TLC more than once.
+	 */
+	private final AtomicInteger notCheckpointed = new AtomicInteger();
+	/**
+	 * The number of model values once the checker is constructed: spec processing
+	 * has made them, and a recovery makes them again. ASSUME and everything after
+	 * it are evaluated later, and a recovery does not evaluate ASSUME.
+	 */
+	private final int modelValuesAtStart;
 
     /**
      * Constructor of the abstract model checker
@@ -148,6 +167,8 @@ public abstract class AbstractChecker
 		// TLCGet("config"). In this case, we would end up locking the
 		// UniqueString#InternTable for every lookup. See Simulator too.
         this.config = createConfig();
+
+        this.modelValuesAtStart = ModelValue.getCount();
         
         scheduleTermination(new TimerTask() {
 			@Override
@@ -739,4 +760,34 @@ public abstract class AbstractChecker
     public final boolean isRecovery() {
         return this.fromChkpt != null;
     }
+
+	/**
+	 * Records that this run has set or made something that no part of a
+	 * checkpoint holds, so that a recovery refuses each checkpoint the run writes
+	 * from now on.
+	 */
+	public final void recordNotCheckpointed(final NotCheckpointed what) {
+		final int bit = 1 << what.ordinal();
+		if ((this.notCheckpointed.get() & bit) == 0) {
+			this.notCheckpointed.getAndUpdate(bits -> bits | bit);
+		}
+	}
+
+	/**
+	 * @return what this run has set or made so far that no part of a checkpoint
+	 *         holds; a model value made since the checker was constructed counts
+	 */
+	public final Set<NotCheckpointed> getNotCheckpointed() {
+		if (ModelValue.getCount() > this.modelValuesAtStart) {
+			recordNotCheckpointed(NotCheckpointed.MODEL_VALUES);
+		}
+		final int bits = this.notCheckpointed.get();
+		final Set<NotCheckpointed> result = EnumSet.noneOf(NotCheckpointed.class);
+		for (final NotCheckpointed what : NotCheckpointed.values()) {
+			if ((bits & (1 << what.ordinal())) != 0) {
+				result.add(what);
+			}
+		}
+		return result;
+	}
 }

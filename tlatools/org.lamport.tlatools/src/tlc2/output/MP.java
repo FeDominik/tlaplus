@@ -897,6 +897,11 @@ public class MP
         case EC.TLC_MODULE_TLCGET_UNDEFINED:
             b.append("TLCGet(%1%) was undefined.");
             break;
+        case EC.TLC_MODULE_TLCGET_NOT_RECOVERED:
+            b.append("TLCGet(%1%) cannot be evaluated in a run recovered from a checkpoint: no checkpoint holds "
+                    + "the counts and the clock it reads, so its value would differ from the one in a run that "
+                    + "was never cut. Start the run over to evaluate it.");
+            break;
 
         case EC.TLC_MODULE_OVERFLOW:
             b.append("Overflow when computing %1%");
@@ -1274,6 +1279,11 @@ public class MP
                     + "Recovering a checkpoint with a different TLC version is not supported: "
                     + "states may be skipped and counterexamples may contain missing or incorrect states.\n"
                     + "Recovery will continue with this TLC version at your own risk.");
+            break;
+        case EC.TLC_CHECKPOINT_RECOVER_INCOMPLETE:
+            b.append("Cannot recover from checkpoint %1%: it does not hold %2%, which the run that wrote it "
+                    + "has set or made, and a run recovered from it would go on without them.\n"
+                    + "Start the run over instead of recovering it.");
             break;
 
         case EC.TLC_STATS:

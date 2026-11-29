@@ -36,6 +36,8 @@ import tlc2.output.EC;
 import tlc2.output.ErrorTraceMessagePrinterRecorder;
 import tlc2.output.MP;
 import tlc2.output.Messages;
+import tlc2.tool.CheckpointSettings;
+import tlc2.tool.CheckpointSettings.NotCheckpointed;
 import tlc2.tool.DFIDModelChecker;
 import tlc2.tool.ModelChecker;
 import tlc2.tool.Simulator;
@@ -1354,8 +1356,18 @@ public class TLC {
                 {
                     // A kill has cut the commit of this checkpoint short. The model
                     // checker finishes it when it recovers, which is too late for
-                    // the intern table.
+                    // the settings and the intern table.
+                    CheckpointSettings.finishChkptCommit(fromChkpt);
                     UniqueString.internTbl.finishChkptCommit(fromChkpt);
+                }
+                // A checkpoint of a run that has set or made what no part of a
+                // checkpoint holds is refused before any part is read: a run
+                // recovered from it would go on without it.
+                final Set<NotCheckpointed> notCheckpointed = CheckpointSettings.notCheckpointed(fromChkpt);
+                if (!notCheckpointed.isEmpty())
+                {
+                    return MP.printError(EC.TLC_CHECKPOINT_RECOVER_INCOMPLETE,
+                            new String[] { fromChkpt, CheckpointSettings.describe(notCheckpointed) });
                 }
                 UniqueString.internTbl.recover(fromChkpt);
             }

@@ -123,6 +123,11 @@ public class ModelValue extends Value implements IModelValue {
 	    return mv;
 	}
 
+  /** @return the number of model values made thus far */
+  public static int getCount() {
+    return count;
+  }
+
   /* Collect all the model values defined thus far. */
   public static void setValues() {
     mvs = new ModelValue[mvTable.size()];

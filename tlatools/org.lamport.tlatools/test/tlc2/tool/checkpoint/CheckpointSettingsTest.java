@@ -33,7 +33,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.After;
 import org.junit.Test;
@@ -43,6 +45,7 @@ import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.CheckpointSettings;
+import tlc2.tool.CheckpointSettings.NotCheckpointed;
 import tlc2.tool.CheckpointSettings.Values;
 import tlc2.util.FP64;
 import tlc2.value.RandomEnumerableValues;
@@ -222,6 +225,103 @@ public class CheckpointSettingsTest {
 		assertFalse(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH));
 	}
 
+	@Test
+	public void testNotCheckpointedRoundTrip() throws Exception {
+		final File dir = scratchDir();
+		install(SEED, FP);
+		final Set<NotCheckpointed> recorded = EnumSet.noneOf(NotCheckpointed.class);
+		final CheckpointSettings settings = new CheckpointSettings(dir.getAbsolutePath(), dir.getAbsolutePath(),
+				WORKERS, () -> EnumSet.copyOf(recorded));
+
+		settings.beginChkpt();
+		settings.commitChkpt();
+		assertEquals(text(SEED, FP, WORKERS), read(file(dir, "chkpt")));
+		assertTrue(settings.recover().notCheckpointed.isEmpty());
+		assertTrue(CheckpointSettings.notCheckpointed(dir.getAbsolutePath()).isEmpty());
+
+		// What the run has recorded by a checkpoint, the checkpoint records.
+		recorded.add(NotCheckpointed.MODEL_VALUES);
+		recorded.add(NotCheckpointed.REGISTERS);
+		settings.beginChkpt();
+		settings.commitChkpt();
+		assertEquals(text(SEED, FP, WORKERS, "registers,modelvalues"), read(file(dir, "chkpt")));
+		assertEquals(recorded, settings.recover().notCheckpointed);
+		assertEquals(recorded, CheckpointSettings.notCheckpointed(dir.getAbsolutePath()));
+
+		recorded.add(NotCheckpointed.SYSTEM_PROPERTIES);
+		settings.beginChkpt();
+		settings.commitChkpt();
+		assertEquals(text(SEED, FP, WORKERS, "registers,systemproperties,modelvalues"), read(file(dir, "chkpt")));
+		assertEquals(EnumSet.allOf(NotCheckpointed.class), CheckpointSettings.notCheckpointed(dir.getAbsolutePath()));
+		assertEquals("the values that TLCSet has set in registers, the system properties that TLCSet has set"
+				+ " and the model values that TLCModelValue has made at run time",
+				CheckpointSettings.describe(EnumSet.allOf(NotCheckpointed.class)));
+		assertNoSettingsWarning();
+	}
+
+	/**
+	 * A recovery reads the record before it reads any part, and warns about
+	 * nothing then: it warns about a sidecar it cannot check later, once.
+	 */
+	@Test
+	public void testNotCheckpointedIsReadWithoutWarning() throws Exception {
+		final File dir = scratchDir();
+		install(SEED, FP);
+		final CheckpointSettings settings = new CheckpointSettings(dir.getAbsolutePath(), WORKERS);
+		final String path = dir.getAbsolutePath();
+
+		// Legacy: no sidecar.
+		assertTrue(CheckpointSettings.notCheckpointed(path).isEmpty());
+
+		int warnings = 0;
+		for (String bad : new String[] { "registers,bogus", "registers,registers", "", "registers,", "Registers" }) {
+			write(file(dir, "chkpt"), text(SEED, FP, WORKERS, bad));
+			assertTrue(bad, CheckpointSettings.notCheckpointed(path).isEmpty());
+			assertEquals(bad, warnings, count(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE));
+			assertNull(bad, settings.recover());
+			final List<Object> records = recorder.getRecords(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE);
+			assertEquals(bad, ++warnings, records.size());
+			assertEquals(bad, "malformed", ((String[]) records.get(warnings - 1))[0]);
+		}
+
+		// Five lines are the layout of a TLC before the record.
+		write(file(dir, "chkpt"), text(SEED, FP, WORKERS).replace("notcheckpointed=none\n", ""));
+		assertTrue(CheckpointSettings.notCheckpointed(path).isEmpty());
+
+		write(file(dir, "chkpt"), withRevision(text(SEED, FP, WORKERS, "registers"), "other-build"));
+		assertTrue(CheckpointSettings.notCheckpointed(path).isEmpty());
+
+		assertEquals(warnings, count(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE));
+		assertFalse(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH));
+		assertFalse(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_MISMATCH));
+	}
+
+	private int count(int code) {
+		final List<Object> records = recorder.getRecords(code);
+		return records == null ? 0 : records.size();
+	}
+
+	/**
+	 * A kill among the commits of a checkpoint can leave the new sidecar in its
+	 * temporary file, and a recovery finishes the commit before it reads it.
+	 */
+	@Test
+	public void testFinishChkptCommitOfADirectory() throws Exception {
+		final File dir = scratchDir();
+		install(SEED, FP);
+		final CheckpointSettings settings = new CheckpointSettings(dir.getAbsolutePath(), dir.getAbsolutePath(),
+				WORKERS, () -> EnumSet.of(NotCheckpointed.SYSTEM_PROPERTIES));
+		settings.beginChkpt();
+		assertTrue(CheckpointSettings.notCheckpointed(dir.getAbsolutePath()).isEmpty());
+		CheckpointSettings.finishChkptCommit(dir.getAbsolutePath());
+		assertFalse(file(dir, "tmp").exists());
+		assertEquals(EnumSet.of(NotCheckpointed.SYSTEM_PROPERTIES),
+				CheckpointSettings.notCheckpointed(dir.getAbsolutePath()));
+		// Nothing is left to finish.
+		CheckpointSettings.finishChkptCommit(dir.getAbsolutePath());
+		assertEquals(text(SEED, FP, WORKERS, "systemproperties"), read(file(dir, "chkpt")));
+	}
+
 	private void install(long seed, int fp) {
 		if (recorder == null) {
 			recorder = new TestMPRecorder();
@@ -245,11 +345,16 @@ public class CheckpointSettingsTest {
 	}
 
 	private static String text(long seed, int fp, int workers) {
+		return text(seed, fp, workers, "none");
+	}
+
+	private static String text(long seed, int fp, int workers, String notCheckpointed) {
 		return "revision=" + TLCGlobals.Version.revisionOrDev() + "\n"
 				+ "seed=" + seed + "\n"
 				+ "fpIndex=" + fp + "\n"
 				+ "fp=" + FP64.Polys[fp] + "\n"
-				+ "workers=" + workers + "\n";
+				+ "workers=" + workers + "\n"
+				+ "notcheckpointed=" + notCheckpointed + "\n";
 	}
 
 	private static String read(File file) throws Exception {

@@ -82,7 +82,9 @@ public class ModelChecker extends AbstractChecker
 
 	/**
 	 * Versioned sidecar written next to the other checkpoint files. Legacy
-	 * checkpoints simply do not have this file.
+	 * checkpoints simply do not have this file. It records what the run has set
+	 * or made that no part of a checkpoint holds, and a recovery refuses a
+	 * checkpoint that records any (see TLC#process).
 	 */
 	private final CheckpointSettings checkpointSettings;
 
@@ -147,7 +149,8 @@ public class ModelChecker extends AbstractChecker
         // Finally, initialize the trace file:
         this.trace = new ConcurrentTLCTrace(this.metadir, this.tool.getRootName(), this.tool);
 
-        this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers());
+        this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers(),
+        		this::getNotCheckpointed);
     }
 
     /**
@@ -796,8 +799,9 @@ public class ModelChecker extends AbstractChecker
 		{
 			liveCheck.beginChkpt();
 		}
-		// Settings are fixed for the run, but they still follow begin/commit so a
-		// partial write stays in the temporary file and is not recovered.
+		// The settings also record what the run has set or made so far that no
+		// part holds. They follow begin/commit so a partial write stays in the
+		// temporary file and is not recovered.
 		this.checkpointSettings.beginChkpt();
 		// Resume the workers' state-space exploration, which potentially mutates
 		// the intern table and liveness graph.
@@ -844,8 +848,8 @@ public class ModelChecker extends AbstractChecker
 	 * directory (see {@link #CHKPT_COMMIT_MARKER}), and deletes the marker. Each
 	 * part finishes its commit from the files alone, file by file: it replaces a
 	 * committed file only where the new file still lies there, since a part
-	 * whose new file is gone has committed. The intern table of a recovery has
-	 * finished its commit before (see TLC#process).
+	 * whose new file is gone has committed. The intern table and the settings of a
+	 * recovery have finished their commits before (see TLC#process).
 	 */
 	private void finishChkptCommit() throws IOException {
 		final File marker = new File(this.metadir, CHKPT_COMMIT_MARKER);

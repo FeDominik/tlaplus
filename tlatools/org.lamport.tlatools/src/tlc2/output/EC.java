@@ -170,6 +170,11 @@ public interface EC
     public static final int TLC_EXCEPT_APPLIED_TO_UNKNOWN_FIELD = 2144;
 
     public static final int TLC_MODULE_TLCGET_UNDEFINED = 2145;
+    /**
+     * TLCGet of a count or of the clock in a run recovered from a checkpoint,
+     * which holds neither.
+     */
+    public static final int TLC_MODULE_TLCGET_NOT_RECOVERED = 2289;
     /** Attempted to compare %1% with the value\n%2% */
     public static final int TLC_MODULE_COMPARE_VALUE = 2155;
     public static final int TLC_MODULE_CHECK_MEMBER_OF = 2158;
@@ -262,6 +267,12 @@ public interface EC
      * recovery is not supported; recovery continued anyway.
      */
     public static final int TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH = 2287;
+    /**
+     * The run that wrote the checkpoint has set registers or system properties
+     * with TLCSet, or has made model values with TLCModelValue at run time, and
+     * no part of a checkpoint holds them. Recovery is refused.
+     */
+    public static final int TLC_CHECKPOINT_RECOVER_INCOMPLETE = 2288;
     public static final int TLC_STATS = 2199;
     public static final int TLC_STATS_DFID = 2204;
     public static final int TLC_STATS_SIMU = 2210;

@@ -440,7 +440,8 @@ public class CheckpointRecoverySettingsTest extends CommonTestCase {
 				+ "seed=" + seed + "\n"
 				+ "fpIndex=" + fpIndex + "\n"
 				+ "fp=" + fp + "\n"
-				+ "workers=" + workers + "\n";
+				+ "workers=" + workers + "\n"
+				+ "notcheckpointed=none\n";
 	}
 
 	private static void write(File file, String body) throws IOException {

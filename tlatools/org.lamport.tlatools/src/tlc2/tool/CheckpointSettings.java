@@ -15,6 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.util.EnumSet;
+import java.util.Set;
+import java.util.function.Supplier;
 
 import tlc2.TLCGlobals;
 import tlc2.output.EC;
@@ -25,23 +28,67 @@ import tlc2.value.RandomEnumerableValues;
 /**
  * Sidecar written next to the other checkpoint files. Its first line is the
  * revision of the TLC that wrote it. Legacy checkpoints simply do not have
- * this file.
+ * this file. Its last line records what the run that wrote the checkpoint has
+ * set or made that no part of the checkpoint holds (see
+ * {@link NotCheckpointed}).
  */
 public class CheckpointSettings {
 
+	/**
+	 * What a run can set or make that no part of a checkpoint holds. A run
+	 * recovered from the checkpoint would go on without it, so that a
+	 * constraint, an invariant or a postcondition that reads it could decide
+	 * otherwise than in a run that was never cut. A run records that it has set
+	 * or made one of these (see
+	 * {@link AbstractChecker#recordNotCheckpointed(NotCheckpointed)}), each
+	 * checkpoint it writes from then on records it, and a recovery refuses such
+	 * a checkpoint before it reads any part of it.
+	 */
+	public enum NotCheckpointed {
+		/** The values of TLCSet's registers, by number and by name, per worker. */
+		REGISTERS("registers", "the values that TLCSet has set in registers"),
+		/** The system properties that TLCSet("-D...", v) sets. */
+		SYSTEM_PROPERTIES("systemproperties", "the system properties that TLCSet has set"),
+		/**
+		 * The model values that TLCModelValue makes once the run has started. A
+		 * state on the queue stores a model value by the number of its creation,
+		 * and a recovered run has not made it.
+		 */
+		MODEL_VALUES("modelvalues", "the model values that TLCModelValue has made at run time");
+
+		private final String key;
+		private final String description;
+
+		NotCheckpointed(final String key, final String description) {
+			this.key = key;
+			this.description = description;
+		}
+	}
+
 	private static final String CHECKPOINT_SETTINGS_PREFIX = "settings";
-	private static final int CHECKPOINT_SETTINGS_LINES = 5;
+	private static final int CHECKPOINT_SETTINGS_LINES = 6;
+	private static final String NOT_CHECKPOINTED_KEY = "notcheckpointed";
+	private static final String NOTHING = "none";
 	/** Larger than any settings file TLC writes; anything bigger is not metadata. */
 	private static final int CHECKPOINT_SETTINGS_MAX_BYTES = 4096;
 
 	private final String metadir;
 	private final String fromChkpt;
 	private final int workers;
+	/** What the run has set or made so far that no part of a checkpoint holds. */
+	private final Supplier<Set<NotCheckpointed>> notCheckpointed;
 
-	public CheckpointSettings(String metadir, String fromChkpt, int workers) {
+	public CheckpointSettings(String metadir, String fromChkpt, int workers,
+			Supplier<Set<NotCheckpointed>> notCheckpointed) {
 		this.metadir = metadir;
 		this.fromChkpt = fromChkpt;
 		this.workers = workers;
+		this.notCheckpointed = notCheckpointed;
+	}
+
+	/** The settings of a run that sets and makes nothing that no checkpoint holds. */
+	public CheckpointSettings(String metadir, String fromChkpt, int workers) {
+		this(metadir, fromChkpt, workers, () -> EnumSet.noneOf(NotCheckpointed.class));
 	}
 
 	public CheckpointSettings(String directory, int workers) {
@@ -49,7 +96,8 @@ public class CheckpointSettings {
 	}
 
 	/**
-	 * Write the effective seed, fingerprint, and worker count to a temporary
+	 * Write the effective seed, fingerprint, and worker count, and what the run
+	 * has set or made so far that no part of a checkpoint holds, to a temporary
 	 * sidecar. {@link #commitChkpt()} publishes it.
 	 */
 	public void beginChkpt() throws IOException {
@@ -70,12 +118,17 @@ public class CheckpointSettings {
 				+ "seed=" + RandomEnumerableValues.getSeed() + "\n"
 				+ "fpIndex=" + fingerprintIndex(poly) + "\n"
 				+ "fp=" + poly + "\n"
-				+ "workers=" + this.workers + "\n";
+				+ "workers=" + this.workers + "\n"
+				+ NOT_CHECKPOINTED_KEY + "=" + format(this.notCheckpointed.get()) + "\n";
 	}
 
 	public void commitChkpt() throws IOException {
-		final File oldChkpt = checkpointSettingsFile(this.metadir, "chkpt");
-		final File newChkpt = checkpointSettingsFile(this.metadir, "tmp");
+		commitChkpt(this.metadir);
+	}
+
+	private static void commitChkpt(final String dir) throws IOException {
+		final File oldChkpt = checkpointSettingsFile(dir, "chkpt");
+		final File newChkpt = checkpointSettingsFile(dir, "tmp");
 		// A failed move leaves the previous sidecar in place and reports its own cause.
 		Files.move(newChkpt.toPath(), oldChkpt.toPath(), StandardCopyOption.ATOMIC_MOVE);
 	}
@@ -86,8 +139,16 @@ public class CheckpointSettings {
 	 * temporary sidecar lies there exactly if the move has not happened.
 	 */
 	public void finishChkptCommit() throws IOException {
-		if (checkpointSettingsFile(this.metadir, "tmp").exists()) {
-			commitChkpt();
+		finishChkptCommit(this.metadir);
+	}
+
+	/**
+	 * {@link #finishChkptCommit()} for the checkpoint in the given directory,
+	 * which a recovery calls before it reads the sidecar.
+	 */
+	public static void finishChkptCommit(final String dir) throws IOException {
+		if (checkpointSettingsFile(dir, "tmp").exists()) {
+			commitChkpt(dir);
 		}
 	}
 
@@ -114,7 +175,53 @@ public class CheckpointSettings {
 	 * @return the stored settings, or null when the sidecar is absent or could not be checked
 	 */
 	public Values recover() throws IOException {
-		final File file = checkpointSettingsFile(this.fromChkpt, "chkpt");
+		final Values settings = read(this.fromChkpt, true);
+		if (settings == null) {
+			return null;
+		}
+		warnIfCheckpointSettingsDiffer(settings);
+		return settings;
+	}
+
+	/**
+	 * Reads what the committed sidecar of the checkpoint in the given directory
+	 * records that the checkpoint does not hold. Unlike {@link #recover()}, it
+	 * warns about nothing and compares nothing with this run, so that a recovery
+	 * can call it before it reads any part of the checkpoint or sets up the run.
+	 *
+	 * @return the empty set for a legacy checkpoint, which has no sidecar, and for
+	 *         a sidecar that cannot be checked, about which {@link #recover()}
+	 *         warns
+	 */
+	public static Set<NotCheckpointed> notCheckpointed(final String fromChkpt) throws IOException {
+		final Values settings = read(fromChkpt, false);
+		return settings == null ? EnumSet.noneOf(NotCheckpointed.class) : settings.notCheckpointed;
+	}
+
+	/**
+	 * @return the descriptions of the given ones for a message, such as "the
+	 *         values that TLCSet has set in registers and the model values that
+	 *         TLCModelValue has made at run time"
+	 */
+	public static String describe(final Set<NotCheckpointed> notCheckpointed) {
+		final StringBuilder text = new StringBuilder();
+		int i = 0;
+		for (final NotCheckpointed what : notCheckpointed) {
+			if (i > 0) {
+				text.append(i == notCheckpointed.size() - 1 ? " and " : ", ");
+			}
+			text.append(what.description);
+			i++;
+		}
+		return text.toString();
+	}
+
+	/**
+	 * @param warn whether to warn about a sidecar that cannot be checked
+	 * @return the stored settings, or null when the sidecar is absent or could not be checked
+	 */
+	private static Values read(final String dir, final boolean warn) throws IOException {
+		final File file = checkpointSettingsFile(dir, "chkpt");
 		if (!file.isFile()) {
 			return null;
 		}
@@ -132,7 +239,7 @@ public class CheckpointSettings {
 			return null;
 		}
 		if (byteLength > CHECKPOINT_SETTINGS_MAX_BYTES) {
-			warnUnverifiableCheckpointSettings("malformed");
+			warnUnverifiableCheckpointSettings(warn, "malformed");
 			return null;
 		}
 		final String text;
@@ -142,25 +249,23 @@ public class CheckpointSettings {
 					.onUnmappableCharacter(CodingErrorAction.REPORT)
 					.decode(ByteBuffer.wrap(bytes, 0, byteLength)).toString();
 		} catch (CharacterCodingException e) {
-			warnUnverifiableCheckpointSettings("malformed");
+			warnUnverifiableCheckpointSettings(warn, "malformed");
 			return null;
 		}
-		final Values settings = parseCheckpointSettings(text);
-		if (settings == null) {
-			return null;
-		}
-		warnIfCheckpointSettingsDiffer(settings);
-		return settings;
+		return parseCheckpointSettings(text, warn);
 	}
 
-	private void warnUnverifiableCheckpointSettings(final String reason) {
-		MP.printWarning(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE, reason);
+	private static void warnUnverifiableCheckpointSettings(final boolean warn, final String reason) {
+		if (warn) {
+			MP.printWarning(EC.TLC_CHECKPOINT_RECOVER_SETTINGS_UNVERIFIABLE, reason);
+		}
 	}
 
 	/**
-	 * @return parsed settings, or null when a warning was already emitted
+	 * @return parsed settings, or null when a warning was already emitted, or
+	 *         was due and not asked for
 	 */
-	private Values parseCheckpointSettings(final String text) {
+	private static Values parseCheckpointSettings(final String text, final boolean warn) {
 		final String[] rawLines = text.split("\n", -1);
 		int lineCount = rawLines.length;
 		if (lineCount > 0 && rawLines[lineCount - 1].isEmpty()) {
@@ -171,47 +276,93 @@ public class CheckpointSettings {
 			lines[i] = rawLines[i].endsWith("\r") ? rawLines[i].substring(0, rawLines[i].length() - 1) : rawLines[i];
 		}
 		if (lineCount == 0) {
-			warnUnverifiableCheckpointSettings("truncated");
+			warnUnverifiableCheckpointSettings(warn, "truncated");
 			return null;
 		}
 		// The rest of the layout belongs to the TLC revision that wrote the file,
 		// so the revision is checked before any other field is interpreted.
 		final String revision = parseSettingsString(lines[0], "revision");
 		if (revision == null) {
-			warnUnverifiableCheckpointSettings("malformed");
+			warnUnverifiableCheckpointSettings(warn, "malformed");
 			return null;
 		}
 		final String currentRevision = TLCGlobals.Version.revisionOrDev();
 		if (!revision.equals(currentRevision)) {
-			MP.printWarning(EC.TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH, new String[] { revision, currentRevision });
+			if (warn) {
+				MP.printWarning(EC.TLC_CHECKPOINT_RECOVER_REVISION_MISMATCH, new String[] { revision, currentRevision });
+			}
 			return null;
 		}
 		if (lineCount < CHECKPOINT_SETTINGS_LINES) {
-			warnUnverifiableCheckpointSettings("truncated");
+			warnUnverifiableCheckpointSettings(warn, "truncated");
 			return null;
 		}
 		if (lineCount > CHECKPOINT_SETTINGS_LINES) {
-			warnUnverifiableCheckpointSettings("malformed");
+			warnUnverifiableCheckpointSettings(warn, "malformed");
 			return null;
 		}
 		final Long seed = parseSettingsLong(lines[1], "seed");
 		final Integer fpIndex = parseSettingsField(lines[2], "fpIndex");
 		final Long fp = parseSettingsLong(lines[3], "fp");
 		final Integer parsedWorkers = parseSettingsField(lines[4], "workers");
-		if (seed == null || fpIndex == null || fp == null || parsedWorkers == null) {
-			warnUnverifiableCheckpointSettings("malformed");
+		final Set<NotCheckpointed> notCheckpointed = parseNotCheckpointed(lines[5]);
+		if (seed == null || fpIndex == null || fp == null || parsedWorkers == null || notCheckpointed == null) {
+			warnUnverifiableCheckpointSettings(warn, "malformed");
 			return null;
 		}
 		if (parsedWorkers.intValue() < 1) {
-			warnUnverifiableCheckpointSettings("invalid workers");
+			warnUnverifiableCheckpointSettings(warn, "invalid workers");
 			return null;
 		}
 		if (fpIndex.intValue() < 0 || fpIndex.intValue() >= FP64.Polys.length
 				|| FP64.Polys[fpIndex.intValue()] != fp.longValue()) {
-			warnUnverifiableCheckpointSettings("invalid fingerprint");
+			warnUnverifiableCheckpointSettings(warn, "invalid fingerprint");
 			return null;
 		}
-		return new Values(seed.longValue(), fpIndex.intValue(), fp.longValue(), parsedWorkers.intValue());
+		return new Values(seed.longValue(), fpIndex.intValue(), fp.longValue(), parsedWorkers.intValue(),
+				notCheckpointed);
+	}
+
+	/**
+	 * @return the set that the line names, or null when the line is not
+	 *         {@code notcheckpointed=none} or {@code notcheckpointed=} a list of
+	 *         distinct keys
+	 */
+	private static Set<NotCheckpointed> parseNotCheckpointed(final String line) {
+		final String value = parseSettingsString(line, NOT_CHECKPOINTED_KEY);
+		if (value == null) {
+			return null;
+		}
+		final Set<NotCheckpointed> result = EnumSet.noneOf(NotCheckpointed.class);
+		if (NOTHING.equals(value)) {
+			return result;
+		}
+		for (final String key : value.split(",", -1)) {
+			NotCheckpointed found = null;
+			for (final NotCheckpointed what : NotCheckpointed.values()) {
+				if (what.key.equals(key)) {
+					found = what;
+				}
+			}
+			if (found == null || !result.add(found)) {
+				return null;
+			}
+		}
+		return result;
+	}
+
+	private static String format(final Set<NotCheckpointed> notCheckpointed) {
+		if (notCheckpointed.isEmpty()) {
+			return NOTHING;
+		}
+		final StringBuilder text = new StringBuilder();
+		for (final NotCheckpointed what : notCheckpointed) {
+			if (text.length() > 0) {
+				text.append(',');
+			}
+			text.append(what.key);
+		}
+		return text.toString();
 	}
 
 	/** @return the integer value, or null when the line is not {@code key=integer} */
@@ -287,12 +438,15 @@ public class CheckpointSettings {
 		public final int fpIndex;
 		public final long fp;
 		public final int workers;
+		/** What the run that wrote the checkpoint has set or made that no part of it holds. */
+		public final Set<NotCheckpointed> notCheckpointed;
 
-		Values(long seed, int fpIndex, long fp, int workers) {
+		Values(long seed, int fpIndex, long fp, int workers, Set<NotCheckpointed> notCheckpointed) {
 			this.seed = seed;
 			this.fpIndex = fpIndex;
 			this.fp = fp;
 			this.workers = workers;
+			this.notCheckpointed = notCheckpointed;
 		}
 	}
 }

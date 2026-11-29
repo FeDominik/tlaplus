@@ -42,7 +42,9 @@ import tlc2.TLCGlobals;
 import tlc2.output.EC;
 import tlc2.overrides.Evaluation;
 import tlc2.overrides.TLAPlusOperator;
+import tlc2.tool.AbstractChecker;
 import tlc2.tool.Action;
+import tlc2.tool.CheckpointSettings.NotCheckpointed;
 import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
 import tlc2.tool.ModelChecker;
@@ -186,12 +188,38 @@ public class TLCGetSet implements ValueConstants {
 				new String[] { "TLCGet", "nonnegative integer", Values.ppr(vidx.toString()) });
 	}
 
+	/**
+	 * A checkpoint holds neither the counts behind TLCGet("generated"),
+	 * ("diameter") and ("stats") and behind the coverage that TLCGet("spec")
+	 * reports, nor the clock behind ("duration") and ("stats"). A run recovered
+	 * from a checkpoint starts them over, so it fails where it reads them rather
+	 * than decide otherwise than a run that was never cut.
+	 */
+	private static void checkHeldByRecovery(final StringValue sv) {
+		final AbstractChecker checker = TLCGlobals.mainChecker;
+		if (checker != null && checker.isRecovery()) {
+			throw new EvalException(EC.TLC_MODULE_TLCGET_NOT_RECOVERED, String.valueOf(sv.val));
+		}
+	}
+
+	/**
+	 * Records in the run that it has set what no part of a checkpoint holds (see
+	 * {@link NotCheckpointed}).
+	 */
+	private static void recordNotCheckpointed(final NotCheckpointed what) {
+		final AbstractChecker checker = TLCGlobals.mainChecker;
+		if (checker != null) {
+			checker.recordNotCheckpointed(what);
+		}
+	}
+
 	private static final Value TLCGetStringValue(final Tool tool, final Value vidx, final TLCState s0, final TLCState s1,
 			final int control) {
 		final StringValue sv = (StringValue) vidx;
 		if (DIAMETER == sv.val) {
 			try {
 				if (TLCGlobals.mainChecker != null) {
+					checkHeldByRecovery(sv);
 					return IntValue.gen(TLCGlobals.mainChecker.getProgress());
 				} else if (TLCGlobals.simulator != null) {
 					if (Thread.currentThread() instanceof SimulationWorker) {
@@ -219,6 +247,7 @@ public class TLCGetSet implements ValueConstants {
 			}
 		} else if (GENERATED == sv.val) {
 			try {
+				checkHeldByRecovery(sv);
 				return IntValue.gen(Math.toIntExact(TLCGlobals.mainChecker.getStatesGenerated()));
 			} catch (ArithmeticException e) {
 				throw new EvalException(EC.TLC_MODULE_OVERFLOW,
@@ -245,6 +274,7 @@ public class TLCGetSet implements ValueConstants {
 				throw new EvalException(EC.TLC_MODULE_TLCGET_UNDEFINED, String.valueOf(sv.val));
 			}
 		} else if (DURATION == sv.val) {
+			checkHeldByRecovery(sv);
 			try {
 				final int duration = (int) ((System.currentTimeMillis() - startTime) / 1000L);
 				return IntValue.gen(Math.toIntExact(duration));
@@ -255,6 +285,7 @@ public class TLCGetSet implements ValueConstants {
 		} else if (STATISTICS == sv.val) {
 			try {
 				if (TLCGlobals.mainChecker != null) {
+					checkHeldByRecovery(sv);
 					return TLCGlobals.mainChecker.getStatistics();
 				} else if (TLCGlobals.simulator != null) {
 					return TLCGlobals.simulator.getStatistics(s0);
@@ -321,6 +352,10 @@ public class TLCGetSet implements ValueConstants {
 			/*
 			 * Add operator `TLC!TLCGet("spec")`.
 			 */
+			if (TLCGlobals.Coverage.isEnabled()) {
+				// The record holds the counts of coverage.
+				checkHeldByRecovery(sv);
+			}
 			final UniqueString[] n = new UniqueString[10];
 			final Value[] v = new Value[n.length];
 
@@ -501,6 +536,7 @@ public class TLCGetSet implements ValueConstants {
 				} else {
 					tlc2.TLCGlobals.simulator.setAllValues(idx, val);
 				}
+				recordNotCheckpointed(NotCheckpointed.REGISTERS);
 				return BoolValue.ValTrue;
 			}
 		} else if (vidx instanceof StringValue) {
@@ -543,9 +579,11 @@ public class TLCGetSet implements ValueConstants {
 				} else if (TLCGlobals.simulator != null) {
 					TLCGlobals.simulator.setAllNamedValues(sv.val, val);
 				}
+				recordNotCheckpointed(NotCheckpointed.REGISTERS);
 				return BoolValue.ValTrue;
 			} else if (sv.val.startsWith("-D")) {
 				System.setProperty(sv.val.substring(2), val.toString());
+				recordNotCheckpointed(NotCheckpointed.SYSTEM_PROPERTIES);
 				return BoolValue.ValTrue;
 			}
 		}
