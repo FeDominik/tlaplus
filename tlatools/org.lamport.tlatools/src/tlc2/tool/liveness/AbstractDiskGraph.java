@@ -603,11 +603,23 @@ public abstract class AbstractDiskGraph {
 	 * {@link EC#TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH}. A recovery from it would
 	 * go on without the initial nodes or the part of the table that is in
 	 * memory only, or would cut the graph's files at the positions that a file
-	 * of zeros holds, and the recovered run could miss a violation.
+	 * of zeros holds, and the recovered run could miss a violation. So is a
+	 * checkpoint whose positions lie past the end of the node file or of the
+	 * node-pointer file: the file has been cut short since the checkpoint, and
+	 * the recovery would fill the gap with zeros, which read as nodes that the
+	 * run never added.
 	 */
 	public final void recover() throws IOException {
 		final File chkpt = new File(this.chkptName + ".chkpt");
 		final long[] pos = this.readChkpt(chkpt, false);
+		if (pos[0] > this.nodeRAF.length()) {
+			throw refuseChkpt(chkpt, "the file holds the position " + pos[0] + " of the graph's node file, which is "
+					+ this.nodeRAF.length() + " bytes long: the node file has been cut short");
+		}
+		if (pos[1] > this.nodePtrRAF.length()) {
+			throw refuseChkpt(chkpt, "the file holds the position " + pos[1] + " of the graph's node-pointer file, "
+					+ "which is " + this.nodePtrRAF.length() + " bytes long: the node-pointer file has been cut short");
+		}
 		this.makeNodePtrTbl(pos[1]);
 		this.readChkpt(chkpt, true);
 

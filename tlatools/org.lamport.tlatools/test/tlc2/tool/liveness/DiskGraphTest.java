@@ -37,6 +37,7 @@ import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -507,6 +508,38 @@ public class DiskGraphTest {
 	}
 
 	/*
+	 * Graph files cut short behind the positions that the checkpoint holds, as
+	 * a machine that stops without a shutdown, or a copy of the checkpoint
+	 * directory taken while TLC writes, can leave them. A recovery would fill
+	 * the gap with zeros, which read as nodes that the run never added. Files
+	 * that end at the positions recover.
+	 */
+	@Test
+	public void testRefuseFilesCutShort() throws IOException {
+		for (final boolean nodes : new boolean[] { true, false }) {
+			for (final boolean empty : new boolean[] { false, true }) {
+				final File metadir = writeCheckpoint();
+				final long position = getPositions(metadir)[nodes ? 0 : 1];
+				assertTrue(position > 0L);
+				// A byte short of the position, or empty.
+				setLength(nodes ? nodeFile(metadir) : ptrFile(metadir), empty ? 0L : position - 1L);
+				assertRefused(metadir, nodes ? "the node file has been cut short"
+						: "the node-pointer file has been cut short");
+			}
+		}
+		final File metadir = writeCheckpoint();
+		final long[] positions = getPositions(metadir);
+		setLength(nodeFile(metadir), positions[0]);
+		setLength(ptrFile(metadir), positions[1]);
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		dg.recover();
+		assertEquals(positions[0], nodeFile(metadir).length());
+		assertEquals(positions[1], ptrFile(metadir).length());
+		assertRecovered(dg);
+		dg.close();
+	}
+
+	/*
 	 * A checkpoint whose initial nodes are of a number of elements that
 	 * beginChkpt does not write: a negative number, or an odd one, since each
 	 * node is a fingerprint and a tableau index.
@@ -685,6 +718,22 @@ public class DiskGraphTest {
 
 	private static File chkptFile(final File metadir) {
 		return new File(metadir, "dgraph_" + NUMBER_OF_SOLUTIONS + ".chkpt");
+	}
+
+	/**
+	 * @return the positions of the node file and of the node-pointer file that
+	 *         the checkpoint in the given directory holds
+	 */
+	private static long[] getPositions(final File metadir) throws IOException {
+		final ByteBuffer chkpt = ByteBuffer.wrap(Files.readAllBytes(chkptFile(metadir).toPath()));
+		return new long[] { chkpt.getLong(8 + 4), chkpt.getLong(8 + 4 + 8) };
+	}
+
+	private static void setLength(final File file, final long length) throws IOException {
+		try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+			raf.setLength(length);
+		}
+		assertEquals(length, file.length());
 	}
 
 	private static File nodeFile(final File metadir) {
