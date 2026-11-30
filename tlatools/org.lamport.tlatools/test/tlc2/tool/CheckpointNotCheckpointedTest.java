@@ -129,6 +129,17 @@ public class CheckpointNotCheckpointedTest extends CommonTestCase {
 	}
 
 	/**
+	 * The next-state relation sets a named register, TLCSet("s:named", x), as
+	 * the operators of the module _Possible do, from the first step on. A
+	 * recovered run would find the register undefined, or would count again
+	 * from what it sets after the checkpoint.
+	 */
+	@Test
+	public void testNamedRegisterSetInTheNextStateRelation() throws Exception {
+		assertRefused(SPEC, "Named", EnumSet.of(NotCheckpointed.REGISTERS));
+	}
+
+	/**
 	 * The invariant reads TLCGet("generated") only once x exceeds C, past the
 	 * checkpoint. A recovered run counts again from the states it has found, and
 	 * the invariant would fail there.
@@ -138,6 +149,19 @@ public class CheckpointNotCheckpointedTest extends CommonTestCase {
 		final Run recovered = recoverOnce("Generated");
 		assertEquals(describe(recovered), EC.TLC_INVARIANT_EVALUATION_FAILED, recovered.errorCode);
 		assertNotRecovered(recovered, EC.TLC_INVARIANT_EVALUATION_FAILED, 1, "generated");
+		assertFalse(describe(recovered), recovered.recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));
+	}
+
+	/**
+	 * The invariant reads TLCGet("diameter") only once x exceeds C, past the
+	 * checkpoint. The workers of a recovered run count their levels again from
+	 * zero.
+	 */
+	@Test
+	public void testDiameterInAnInvariant() throws Exception {
+		final Run recovered = recoverOnce("Diameter");
+		assertEquals(describe(recovered), EC.TLC_INVARIANT_EVALUATION_FAILED, recovered.errorCode);
+		assertNotRecovered(recovered, EC.TLC_INVARIANT_EVALUATION_FAILED, 1, "diameter");
 		assertFalse(describe(recovered), recovered.recorder.recorded(EC.TLC_INVARIANT_VIOLATED_BEHAVIOR));
 	}
 

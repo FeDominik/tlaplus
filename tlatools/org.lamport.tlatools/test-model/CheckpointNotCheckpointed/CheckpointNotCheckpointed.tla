@@ -34,6 +34,12 @@ NextLater == Next /\ (x < D \/ TLCSet(2, x))
 
 LaterSpec == Init /\ [][NextLater]_vars
 
+\* Sets a named register from the first step on, as the operators of the
+\* module _Possible do.
+NextNamed == Next /\ TLCSet("s:named", x)
+
+NamedSpec == Init /\ [][NextNamed]_vars
+
 \* Makes a model value at run time, which every later state keeps.
 StepModelValue == x < N /\ x' = x + 1 /\ m' = TLCModelValue("made")
 
@@ -63,6 +69,9 @@ Generated == x <= C \/ TLCGet("generated") > M * (x - 1)
 \* Holds and reads TLCGet("spec") once x exceeds C. Under coverage, the record
 \* holds the counts of coverage.
 SpecRead == x <= C \/ DOMAIN TLCGet("spec") # {}
+
+\* Holds and reads TLCGet("diameter") once x exceeds C.
+Diameter == x <= C \/ TLCGet("diameter") >= 0
 
 \* A constraint that holds and reads the clock once x exceeds C.
 Clock == x <= C \/ TLCGet("duration") >= 0
