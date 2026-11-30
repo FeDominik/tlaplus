@@ -2,6 +2,7 @@ package tlc2.tool.queue;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
@@ -82,6 +83,16 @@ public class DiskQueuePoolFileCheckpointTest {
 	}
 
 	@Test
+	public void testDiskStateQueueCheckpointOfAFinishedQueue() throws Exception {
+		assertCheckpointOfAFinishedQueue(DISK_STATE_QUEUE);
+	}
+
+	@Test
+	public void testDiskByteArrayQueueCheckpointOfAFinishedQueue() throws Exception {
+		assertCheckpointOfAFinishedQueue(DISK_BYTE_ARRAY_QUEUE);
+	}
+
+	@Test
 	public void testRecoveredDiskStateQueueKeepsThePoolFilesOfItsCheckpoint() throws Exception {
 		assertRecoveredQueueKeepsThePoolFilesOfItsCheckpoint(DISK_STATE_QUEUE);
 	}
@@ -152,6 +163,46 @@ public class DiskQueuePoolFileCheckpointTest {
 		} finally {
 			queue.finishAll();
 		}
+		assertRecovers(factory, dir, 0, count);
+	}
+
+	/**
+	 * Once a queue is finished, its writer exits as soon as it is idle, while
+	 * the workers that still finish their states go on enqueueing
+	 * (StateQueue#sEnqueue ignores finishAll). The enqueue that finds the
+	 * buffer full hands it to the writer, which has exited. ModelChecker#cleanup
+	 * then takes a checkpoint of the queue, which names the buffer's pool file
+	 * and has to return with the file written.
+	 */
+	private void assertCheckpointOfAFinishedQueue(final Factory factory) throws Exception {
+		final File dir = this.temporaryFolder.newFolder();
+		final IStateQueue queue = factory.create(dir.getAbsolutePath());
+		final int count = BUF + 1;
+		queue.finishAll();
+		final Thread writer = (Thread) factory.writer(queue);
+		writer.join(10000L);
+		assertFalse("The writer of a finished queue still runs", writer.isAlive());
+		// The last enqueue finds the buffer full and hands it to the writer as pool file 0.
+		for (int i = 0; i < count; i++) {
+			queue.sEnqueue(new Numbered(i));
+		}
+		final Throwable[] failure = new Throwable[1];
+		final Thread chkpt = new Thread(new Runnable() {
+			public void run() {
+				try {
+					queue.beginChkpt();
+					queue.commitChkpt();
+				} catch (Throwable e) {
+					failure[0] = e;
+				}
+			}
+		}, "checkpoint-finished-queue");
+		chkpt.setDaemon(true);
+		chkpt.start();
+		chkpt.join(10000L);
+		assertFalse("The checkpoint of a finished queue does not return", chkpt.isAlive());
+		assertNull(failure[0]);
+		assertTrue("The checkpoint names pool file 0, which is not written", new File(dir, "0").isFile());
 		assertRecovers(factory, dir, 0, count);
 	}
 

@@ -377,10 +377,26 @@ public class DiskByteArrayQueue extends ByteArrayQueue {
 	    return res;
 	  }
 
-	  /* Spin waiting for the write to complete.  */
-	  public final void ensureWritten() throws InterruptedException {
+	  /*
+	   * Spin waiting for the write to complete. A finished writer writes no
+	   * buffer it gets after it has exited, which this thread then writes, as
+	   * run() does (see StatePoolWriter#ensureWritten).
+	   */
+	  public final void ensureWritten() throws InterruptedException, IOException {
 	    synchronized(this) {
 	      while (this.poolFile != null) {
+		if (this.finished) {
+		  final BufferedDataOutputStream vos = new BufferedDataOutputStream(this.poolFile);
+		  for (int i = 0; i < this.buf.length; i++) {
+			  vos.writeInt(this.buf[i].length);
+			  vos.write(this.buf[i]);
+		  }
+		  vos.close();
+		  this.poolFile = null;
+		  this.notifyAll();
+		  if (this.reader != null) this.reader.wakeup();
+		  return;
+		}
 		this.wait();
 	      }
 	    }

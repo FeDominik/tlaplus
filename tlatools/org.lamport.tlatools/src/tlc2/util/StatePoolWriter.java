@@ -63,11 +63,28 @@ public class StatePoolWriter extends Thread {
     return res;
   }
 
-  /* Spin waiting for the write to complete.  */
-  public final void ensureWritten() throws InterruptedException {
+  /*
+   * Spin waiting for the write to complete. A finished writer exits once it
+   * is idle, but the workers that still finish their states go on enqueueing,
+   * and doWork can hand it a buffer that it never writes. This thread then
+   * writes the buffer, as run() does. run() writes while it holds this
+   * monitor, so the buffer is written once.
+   */
+  public final void ensureWritten() throws InterruptedException, IOException {
     synchronized(this) {
       // trace(Action.WriterAwaitBegin);
       while (this.poolFile != null) {
+	if (this.finished) {
+	  ValueOutputStream vos = new ValueOutputStream(this.poolFile);
+	  for (int i = 0; i < this.buf.length; i++) {
+	    this.buf[i].write(vos);
+	  }
+	  vos.close();
+	  this.poolFile = null;
+	  this.notifyAll();
+	  if (this.reader != null) this.reader.wakeup();
+	  return;
+	}
 	// trace(Action.WriterAwaitWait);
 	this.wait();
 	// trace(Action.WriterAwaitWoke);
