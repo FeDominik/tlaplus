@@ -273,6 +273,12 @@ public interface EC
      * no part of a checkpoint holds them. Recovery is refused.
      */
     public static final int TLC_CHECKPOINT_RECOVER_INCOMPLETE = 2288;
+    /**
+     * The checkpoint of a liveness graph lacks the mark of the format that
+     * this TLC writes, is of another version of it, ends before its end mark,
+     * or does not end with it. Recovery is refused.
+     */
+    public static final int TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH = 2290;
     public static final int TLC_STATS = 2199;
     public static final int TLC_STATS_DFID = 2204;
     public static final int TLC_STATS_SIMU = 2210;

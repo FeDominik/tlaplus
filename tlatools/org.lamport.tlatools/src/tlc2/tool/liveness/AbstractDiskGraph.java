@@ -10,6 +10,7 @@ import java.io.BufferedOutputStream;
 import java.io.BufferedWriter;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -25,6 +26,7 @@ import tlc2.output.MP;
 import tlc2.util.BufferedRandomAccessFile;
 import tlc2.util.LongVec;
 import tlc2.util.statistics.IBucketStatistics;
+import util.Assert.TLCRuntimeException;
 import util.FileUtil;
 
 /*
@@ -80,6 +82,25 @@ public abstract class AbstractDiskGraph {
 		// ptr.
 		return loc < MAX_PTR;
 	}
+
+	/**
+	 * The checkpoint of a graph (see {@link AbstractDiskGraph#beginChkpt()})
+	 * begins with this mark, which is negative and thus no file position. A
+	 * file that begins with a position, as the checkpoint of a TLC that does
+	 * not write the in-memory part of the node-pointer table does, and a file
+	 * of zeros lack it.
+	 */
+	static final long CHKPT_MARK = 0xCC49564547525048L;
+	/**
+	 * The version of the format of the checkpoint, written after
+	 * {@link AbstractDiskGraph#CHKPT_MARK}.
+	 */
+	static final int CHKPT_VERSION = 1;
+	/**
+	 * The checkpoint of a graph ends with this mark, so that a checkpoint that
+	 * has been cut short is told from a whole one.
+	 */
+	static final long CHKPT_END_MARK = 0xC54E444752415048L;
 
 	private final String chkptName;
 	protected final String metadir;
@@ -524,9 +545,12 @@ public abstract class AbstractDiskGraph {
 		this.nodePtrRAF.flush();
 		FileOutputStream fos = new FileOutputStream(this.chkptName + ".chkpt.tmp");
 		DataOutputStream dos = new DataOutputStream(new BufferedOutputStream(fos));
+		dos.writeLong(CHKPT_MARK);
+		dos.writeInt(CHKPT_VERSION);
 		dos.writeLong(this.nodeRAF.getFilePointer());
 		dos.writeLong(this.nodePtrRAF.getFilePointer());
 		this.writeNodePtrTbl(dos);
+		dos.writeLong(CHKPT_END_MARK);
 		dos.close();
 		fos.close();
 	}
@@ -547,24 +571,77 @@ public abstract class AbstractDiskGraph {
 		FileUtil.finishChkptCommit(new File(this.chkptName + ".chkpt"), new File(this.chkptName + ".chkpt.tmp"));
 	}
 
+	/**
+	 * Recovers the graph from the checkpoint that
+	 * {@link AbstractDiskGraph#beginChkpt()} wrote: the mark and the version of
+	 * its format, the positions of the node file and of the node-pointer file,
+	 * the part of the node-pointer table that is in memory only
+	 * ({@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}), and the end
+	 * mark.
+	 * <p>
+	 * The whole checkpoint is read before the graph changes. A checkpoint that
+	 * lacks the mark, is of another version, ends before its end mark, or does
+	 * not end with it, is refused with
+	 * {@link EC#TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH}. A recovery from it would
+	 * go on without the part of the table that is in memory only, or would cut
+	 * the graph's files at the positions that a file of zeros holds, and the
+	 * recovered run could miss a violation.
+	 */
 	public final void recover() throws IOException {
-		FileInputStream fis = new FileInputStream(chkptName + ".chkpt");
-		DataInputStream dis = new DataInputStream(new BufferedInputStream(fis));
-		long nodeRAFPos = dis.readLong();
-		long nodePtrRAFPos = dis.readLong();
-
-		this.makeNodePtrTbl(nodePtrRAFPos);
-		this.readNodePtrTbl(dis);
-		dis.close();
-		fis.close();
+		final File chkpt = new File(this.chkptName + ".chkpt");
+		final long[] pos = this.readChkpt(chkpt, false);
+		this.makeNodePtrTbl(pos[1]);
+		this.readChkpt(chkpt, true);
 
 		// Discard the nodes that TLC added after the checkpoint. They are not
 		// part of the recovered graph, but makeNodePtrTbl() reads the
 		// node-pointer file up to its end.
-		this.nodeRAF.setLength(nodeRAFPos);
-		this.nodePtrRAF.setLength(nodePtrRAFPos);
-		this.nodeRAF.seek(nodeRAFPos);
-		this.nodePtrRAF.seek(nodePtrRAFPos);
+		this.nodeRAF.setLength(pos[0]);
+		this.nodePtrRAF.setLength(pos[1]);
+		this.nodeRAF.seek(pos[0]);
+		this.nodePtrRAF.seek(pos[1]);
+	}
+
+	/**
+	 * Reads all of the given checkpoint, and refuses it unless it is whole and
+	 * of this format. With apply, it puts the part of the node-pointer table
+	 * that the checkpoint holds into the table, which has been made from the
+	 * node-pointer file before.
+	 *
+	 * @return the positions of the node file and of the node-pointer file
+	 */
+	private long[] readChkpt(final File chkpt, final boolean apply) throws IOException {
+		try (DataInputStream dis = new DataInputStream(new BufferedInputStream(new FileInputStream(chkpt)))) {
+			if (dis.readLong() != CHKPT_MARK) {
+				throw refuseChkpt(chkpt, "the file lacks the mark of the format that this TLC writes: a TLC "
+						+ "that does not write the records that the liveness graph holds in memory alone has "
+						+ "written it, or it is damaged");
+			}
+			final int version = dis.readInt();
+			if (version != CHKPT_VERSION) {
+				throw refuseChkpt(chkpt, "the file is of version " + version + " of its format, and this TLC "
+						+ "reads version " + CHKPT_VERSION + " alone: another TLC has written it, or it is damaged");
+			}
+			final long[] pos = new long[] { dis.readLong(), dis.readLong() };
+			if (pos[0] < 0 || pos[1] < 0 || !this.readNodePtrTbl(dis, apply)) {
+				throw refuseChkpt(chkpt, "the file holds a record that this TLC does not write: it is unreadable");
+			}
+			if (dis.readLong() != CHKPT_END_MARK) {
+				throw refuseChkpt(chkpt, "the file does not end with the end mark of its format: it is unreadable");
+			}
+			if (dis.read() != -1) {
+				throw refuseChkpt(chkpt, "the file holds bytes after the end mark of its format: it is unreadable");
+			}
+			return pos;
+		} catch (EOFException e) {
+			throw refuseChkpt(chkpt, "the file ends before the end mark of its format: it has been cut short");
+		}
+	}
+
+	private static TLCRuntimeException refuseChkpt(final File chkpt, final String reason) {
+		final String[] parameters = new String[] { chkpt.getAbsolutePath(), reason };
+		return new TLCRuntimeException(EC.TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH, parameters,
+				MP.getMessage(EC.TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH, parameters));
 	}
 
 	/**
@@ -572,7 +649,7 @@ public abstract class AbstractDiskGraph {
 	 * that {@link AbstractDiskGraph#makeNodePtrTbl(long)} cannot re-create from
 	 * the node-pointer file.
 	 *
-	 * @see AbstractDiskGraph#readNodePtrTbl(DataInputStream)
+	 * @see AbstractDiskGraph#readNodePtrTbl(DataInputStream, boolean)
 	 */
 	protected void writeNodePtrTbl(final DataOutputStream dos) throws IOException {
 		// By default, the node-pointer file holds all of the table.
@@ -580,12 +657,16 @@ public abstract class AbstractDiskGraph {
 
 	/**
 	 * Reads what {@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}
-	 * wrote into the in-memory node-pointer table. Called by
-	 * {@link AbstractDiskGraph#recover()} after the table has been created
-	 * from the node-pointer file.
+	 * wrote and, with apply, puts it into the in-memory node-pointer table.
+	 * {@link AbstractDiskGraph#recover()} reads the checkpoint without apply
+	 * first, and with apply once the table has been made from the node-pointer
+	 * file.
+	 *
+	 * @return false if what it has read is not what writeNodePtrTbl writes
 	 */
-	protected void readNodePtrTbl(final DataInputStream dis) throws IOException {
+	protected boolean readNodePtrTbl(final DataInputStream dis, final boolean apply) throws IOException {
 		// See writeNodePtrTbl.
+		return true;
 	}
 
 	/**

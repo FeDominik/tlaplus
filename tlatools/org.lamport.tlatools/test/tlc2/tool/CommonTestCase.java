@@ -209,6 +209,23 @@ public abstract class CommonTestCase {
 	 * @param ptrsSize
 	 */
 	protected void assertNodeAndPtrSizes(final long nodesSize, final long ptrsSize) {
+		final File[] files = getFlushedNodeAndPtrFiles();
+		assertEquals(nodesSize, files[0].length());
+		assertEquals(ptrsSize, files[1].length());
+	}
+
+	/**
+	 * Asserts that nodes_0 is longer than the given length and that ptrs_0 is as
+	 * long as the given length, for a run in which the length of nodes_0 depends
+	 * on the order in which its workers add the nodes.
+	 */
+	protected void assertNodesLongerAndPtrSize(final long nodesShorter, final long ptrsSize) {
+		final File[] files = getFlushedNodeAndPtrFiles();
+		assertTrue(files[0].length() + " <= " + nodesShorter, files[0].length() > nodesShorter);
+		assertEquals(ptrsSize, files[1].length());
+	}
+
+	private File[] getFlushedNodeAndPtrFiles() {
 		// Make sure the liveness checker has flushed all its data to disk to ensure that
 		// the nodes_0 and ptrs_0 files really include everything written so far.
 		try {
@@ -222,11 +239,10 @@ public abstract class CommonTestCase {
 		
 		final File nodes = new File(metadir + File.separator + "nodes_0");
 		assertTrue(nodes.exists());
-		assertEquals(nodesSize, nodes.length());
 	
 		final File ptrs =  new File(metadir + File.separator + "ptrs_0");
 		assertTrue(ptrs.exists());
-		assertEquals(ptrsSize, ptrs.length());
+		return new File[] { nodes, ptrs };
 	}
 
 	// Checks if all uncovered (zero) lines are found and no more (don't care if the invocation and costs match).

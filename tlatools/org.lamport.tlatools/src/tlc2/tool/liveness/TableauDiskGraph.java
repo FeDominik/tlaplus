@@ -28,7 +28,6 @@ package tlc2.tool.liveness;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.util.Map;
 
@@ -294,27 +293,32 @@ public class TableauDiskGraph extends AbstractDiskGraph {
 	}
 
 	/* (non-Javadoc)
-	 * @see tlc2.tool.liveness.AbstractDiskGraph#readNodePtrTbl(java.io.DataInputStream)
+	 * @see tlc2.tool.liveness.AbstractDiskGraph#readNodePtrTbl(java.io.DataInputStream, boolean)
 	 */
-	protected void readNodePtrTbl(final DataInputStream dis) throws IOException {
-		int cnt;
-		try {
-			cnt = dis.readInt();
-		} catch (EOFException e) {
-			// A checkpoint of a TLC that predates writeNodePtrTbl ends here.
-			return;
-		}
+	protected boolean readNodePtrTbl(final DataInputStream dis, final boolean apply) throws IOException {
+		int cnt = dis.readInt();
 		while (cnt != -1) {
+			if (cnt < 0) {
+				return false;
+			}
 			final long fp = dis.readLong();
-			if (cnt == 0) {
+			if (cnt == 0 && apply) {
 				this.nodePtrTbl.setDone(fp);
 			}
 			for (int i = 0; i < cnt; i++) {
 				final int tidx = dis.readInt();
-				this.nodePtrTbl.put(fp, tidx, dis.readLong());
+				final long elem = dis.readLong();
+				// writeNodePtrTbl writes the negative elements alone.
+				if (tidx < -1 || elem >= 0) {
+					return false;
+				}
+				if (apply) {
+					this.nodePtrTbl.put(fp, tidx, elem);
+				}
 			}
 			cnt = dis.readInt();
 		}
+		return true;
 	}
 
 	/* (non-Javadoc)

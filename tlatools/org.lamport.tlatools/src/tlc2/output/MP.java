@@ -1285,6 +1285,11 @@ public class MP
                     + "has set or made, and a run recovered from it would go on without them.\n"
                     + "Start the run over instead of recovering it.");
             break;
+        case EC.TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH:
+            b.append("Cannot recover from the checkpoint of a liveness graph in %1%: %2%. A run recovered from it "
+                    + "would lose nodes of the liveness graph and could miss a violation of a temporal property.\n"
+                    + "Start the run over instead of recovering it.");
+            break;
 
         case EC.TLC_STATS:
             b.append("%1% states generated, %2% distinct states found, %3% states left on queue.");

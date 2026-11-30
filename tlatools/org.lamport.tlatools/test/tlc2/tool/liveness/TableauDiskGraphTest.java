@@ -31,14 +31,19 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 
 import org.junit.Test;
 
+import tlc2.output.EC;
 import tlc2.util.BitVector;
 import tlc2.util.LongVec;
 import tlc2.util.statistics.FixedSizedBucketStatistics;
 import tlc2.util.statistics.IBucketStatistics;
+import util.Assert.TLCRuntimeException;
 
 public class TableauDiskGraphTest extends DiskGraphTest {
 
@@ -662,5 +667,72 @@ public class TableauDiskGraphTest extends DiskGraphTest {
 
 		assertFalse(dg.isDone(queuedInit));
 		assertTrue(dg.getPtr(queuedInit, 0) != -1);
+	}
+
+	/*
+	 * A checkpoint whose part of the table holds a count that writeNodePtrTbl
+	 * does not write.
+	 */
+	@Test
+	public void testRefuseUnreadableRecord() throws IOException {
+		final File metadir = createTempDirectory();
+		final TableauDiskGraph dg = (TableauDiskGraph) getDiskGraph(metadir.getAbsolutePath());
+		dg.addNode(new GraphNode(1L, 0));
+		addInMemoryRecords(dg);
+		dg.beginChkpt();
+		dg.commitChkpt();
+		dg.close();
+		final File chkpt = new File(metadir, "dgraph_" + NUMBER_OF_SOLUTIONS + ".chkpt");
+		final byte[] whole = Files.readAllBytes(chkpt.toPath());
+		// The count of the first record, after the mark, the version and the
+		// two positions.
+		ByteBuffer.wrap(whole).putInt(8 + 4 + 8 + 8, -2);
+		Files.write(chkpt.toPath(), whole);
+
+		final TableauDiskGraph recovered = (TableauDiskGraph) getDiskGraph(metadir.getAbsolutePath());
+		try {
+			recovered.recover();
+			fail("Recovered from a checkpoint with an unreadable record.");
+		} catch (TLCRuntimeException e) {
+			assertEquals(EC.TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH, e.errorCode);
+			assertTrue(e.parameters[1], e.parameters[1].contains("a record that this TLC does not write"));
+		} finally {
+			recovered.close();
+		}
+	}
+
+	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.DiskGraphTest#addInMemoryRecords(tlc2.tool.liveness.AbstractDiskGraph)
+	 */
+	@Override
+	protected void addInMemoryRecords(final AbstractDiskGraph dg) {
+		final TableauDiskGraph tdg = (TableauDiskGraph) dg;
+		// A node recorded and not added, as the node of a state on the queue.
+		tdg.recordNode(5L, 0);
+		// A state done without a node.
+		tdg.setDone(6L);
+	}
+
+	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.DiskGraphTest#getInMemoryRecordsLength()
+	 */
+	@Override
+	protected int getInMemoryRecordsLength() {
+		// The record of 5 with its count, its fingerprint and its one element of
+		// a tableau index and a mark, the record of 6 with its count and its
+		// fingerprint, and the count that ends the list.
+		return (4 + 8 + 4 + 8) + (4 + 8) + 4;
+	}
+
+	/* (non-Javadoc)
+	 * @see tlc2.tool.liveness.DiskGraphTest#assertRecovered(tlc2.tool.liveness.AbstractDiskGraph)
+	 */
+	@Override
+	protected void assertRecovered(final AbstractDiskGraph dg) throws IOException {
+		super.assertRecovered(dg);
+		final TableauDiskGraph tdg = (TableauDiskGraph) dg;
+		assertTrue(tdg.getPtr(5L, 0) != -1);
+		assertFalse(tdg.isDone(5L));
+		assertTrue(tdg.isDone(6L));
 	}
 }

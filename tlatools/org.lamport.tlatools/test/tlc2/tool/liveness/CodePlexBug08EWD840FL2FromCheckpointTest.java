@@ -59,13 +59,22 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 	public void setUp() {
 		try {
 			/* Recreate checkpoint.zip whenever file format changes:
-			 * 
-			 * 1) Run CodePlexBug08EWD840FL2Test with "-gzip"
-			 * 2) Connect to running test via JMX and request TLC checkpoint to be taken
-			 * 3) Terminate CodePlexBug08EWD840FL2Test once checkpoint successfully taken
+			 *
+			 * 1) Run EWD840MC2 with "-gzip" and the other options of this test
+			 *    (three workers, -fp 0 -seed 1, -deadlock, no liveness check of a
+			 *    partial graph)
+			 * 2) Have TLC take a checkpoint midway: via JMX, or from a thread in
+			 *    TLC's JVM that suspends the workers and calls
+			 *    ModelChecker#checkpoint(), as CheckpointCommitTest does
+			 * 3) Kill TLC once the checkpoint has been written
 			 * 4) Locate the directory with the checkpoint data
-			 * 5) Replace the content of checkpoint.zip with the content of 4)
+			 * 5) Replace the content of checkpoint.zip with the content of 4),
+			 *    except for the settings file, which names the revision of the
+			 *    TLC that wrote the checkpoint
 			 * 6) Update the number below on states found...
+			 *
+			 * checkpoint-legacy.zip holds the checkpoint this test recovered from
+			 * before (see CodePlexBug08EWD840FL2FromLegacyCheckpointTest).
 			 */
 			String prefix = BASE_DIR + File.separator + TEST_MODEL + "CodePlexBug08" + File.separator;
 			ZipFile zipFile = new ZipFile(prefix + "checkpoint.zip");
@@ -105,11 +114,11 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 	@Test
 	public void testSpec() {
 		assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_START));
-		// Recovery completed. 1032 states examined. 996 states on queue.
-		assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKPOINT_RECOVER_END, "1510", "39"));
+		// Recovery completed. 1300 states examined. 101 states on queue.
+		assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKPOINT_RECOVER_END, "1300", "101"));
 		// ModelChecker has finished and generated the expected amount of states
 		assertTrue(recorder.recorded(EC.TLC_FINISHED));
-		assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, "2334", "1566","0"));
+		assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, "4639", "1566","0"));
 		assertFalse(recorder.recorded(EC.GENERAL));
 
 		assertNoTESpec();
@@ -119,11 +128,12 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 		assertTrue(recorder.recordedWithStringValue(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, "FalseLiveness2"));
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
-		// The file positions of the checkpoint: Recovery discards what TLC
-		// wrote after the checkpoint (in checkpoint.zip, the two files are
-		// 54038132 and 831296 bytes long), and a checkpoint of this age does
-		// not have the nodes of the states on the queue (Github issue #1527).
-		assertNodeAndPtrSizes(50347984L, 775408L);
+		// The graph grows from the checkpoint's (in checkpoint.zip, the two
+		// files are 41674508 and 638096 bytes long) to one with as many nodes
+		// as in the run that is never cut (CodePlexBug08EWD840FL2Test), whose
+		// pointer file is as long. How long the node file gets depends on the
+		// order in which the three workers add the nodes.
+		assertNodesLongerAndPtrSize(41674508L, 831296L);
 		
 		// Assert the error trace
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));

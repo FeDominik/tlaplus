@@ -32,15 +32,22 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.util.Arrays;
 
 import org.junit.Test;
 
+import tlc2.output.EC;
 import tlc2.util.BitVector;
 import tlc2.util.LongVec;
 import tlc2.util.statistics.FixedSizedBucketStatistics;
 import tlc2.util.statistics.IBucketStatistics;
+import util.Assert.TLCRuntimeException;
 
 public class DiskGraphTest {
 
@@ -353,5 +360,219 @@ public class DiskGraphTest {
 		dg.makeNodePtrTbl();
 		assertTrue(dg.getPtr(1L, tidx) >= 0);
 		assertEquals(-1L, dg.getPtr(2L, tidx));
+	}
+
+	/*
+	 * The checkpoint of a graph is the mark and the version of its format, the
+	 * positions of the graph's two files, the part of the node-pointer table
+	 * that is in memory only, and the end mark. A whole checkpoint recovers.
+	 */
+	@Test
+	public void testRecoverWholeCheckpoint() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		final DataInputStream dis = new DataInputStream(new ByteArrayInputStream(whole));
+		assertEquals(AbstractDiskGraph.CHKPT_MARK, dis.readLong());
+		assertEquals(AbstractDiskGraph.CHKPT_VERSION, dis.readInt());
+		final long nodeRAFPos = dis.readLong();
+		final long nodePtrRAFPos = dis.readLong();
+		assertEquals(AbstractDiskGraph.CHKPT_END_MARK,
+				new DataInputStream(new ByteArrayInputStream(whole, whole.length - 8, 8)).readLong());
+		assertEquals(getInMemoryRecordsLength(), whole.length - 8 - 4 - 8 - 8 - 8);
+		assertTrue(nodeRAFPos < nodeFile(metadir).length());
+		assertTrue(nodePtrRAFPos < ptrFile(metadir).length());
+
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		dg.recover();
+		assertEquals(nodeRAFPos, nodeFile(metadir).length());
+		assertEquals(nodePtrRAFPos, ptrFile(metadir).length());
+		assertRecovered(dg);
+		dg.close();
+	}
+
+	/*
+	 * A checkpoint cut short, as a machine that stops without a shutdown can
+	 * leave it, is refused at every length, and its refusal leaves the graph's
+	 * files as they are. Cut behind its positions, a checkpoint of the format
+	 * before the mark read as one without the part of the table that is in
+	 * memory only.
+	 */
+	@Test
+	public void testRefuseCheckpointCutShort() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		for (int length = 0; length < whole.length; length++) {
+			Files.write(chkptFile(metadir).toPath(), Arrays.copyOf(whole, length));
+			assertRefused(metadir, "cut short");
+		}
+		Files.write(chkptFile(metadir).toPath(), whole);
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		dg.recover();
+		assertRecovered(dg);
+		dg.close();
+	}
+
+	/*
+	 * A file of zeros, which a machine that stops without a shutdown can leave,
+	 * lacks the mark. Without it, the file would read as positions 0, at which
+	 * the recovery would cut both of the graph's files.
+	 */
+	@Test
+	public void testRefuseZeroedCheckpoint() throws IOException {
+		final File metadir = writeCheckpoint();
+		final int length = (int) chkptFile(metadir).length();
+		Files.write(chkptFile(metadir).toPath(), new byte[length]);
+		assertRefused(metadir, "lacks the mark");
+	}
+
+	/*
+	 * A checkpoint of a TLC that writes no mark: the two positions alone, as
+	 * TLC wrote them until it wrote the part of the table that is in memory
+	 * only, and the positions followed by that part, as it wrote them until it
+	 * wrote the marks.
+	 */
+	@Test
+	public void testRefuseCheckpointWithoutMark() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		// The positions.
+		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(whole, 8 + 4, 8 + 4 + 16));
+		assertRefused(metadir, "lacks the mark");
+		// The positions and the part of the table, without the end mark.
+		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(whole, 8 + 4, whole.length - 8));
+		assertRefused(metadir, "lacks the mark");
+	}
+
+	@Test
+	public void testRefuseCheckpointOfAnotherVersion() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		for (final int version : new int[] { 0, AbstractDiskGraph.CHKPT_VERSION + 1, -1 }) {
+			final byte[] other = whole.clone();
+			ByteBuffer.wrap(other).putInt(8, version);
+			Files.write(chkptFile(metadir).toPath(), other);
+			assertRefused(metadir, "version " + version + " of its format");
+		}
+	}
+
+	/*
+	 * Nothing appends to a checkpoint once TLC has written it, so a file that
+	 * goes on after its end mark is not one that TLC wrote, such as one whose
+	 * end mark lies where a damage has left it.
+	 */
+	@Test
+	public void testRefuseBytesAfterEndMark() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		Files.write(chkptFile(metadir).toPath(), Arrays.copyOf(whole, whole.length + 1));
+		assertRefused(metadir, "bytes after the end mark");
+		final byte[] twice = Arrays.copyOf(whole, 2 * whole.length);
+		System.arraycopy(whole, 0, twice, whole.length, whole.length);
+		Files.write(chkptFile(metadir).toPath(), twice);
+		assertRefused(metadir, "bytes after the end mark");
+	}
+
+	/*
+	 * A checkpoint whose end mark is not where the end of the part of the
+	 * table puts it.
+	 */
+	@Test
+	public void testRefuseCheckpointWithoutEndMark() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		final byte[] other = whole.clone();
+		other[other.length - 1] ^= 1;
+		Files.write(chkptFile(metadir).toPath(), other);
+		assertRefused(metadir, "does not end with the end mark");
+	}
+
+	/**
+	 * Writes the checkpoint of a graph that holds two nodes and the records of
+	 * {@link #addInMemoryRecords(AbstractDiskGraph)}, and adds a third node
+	 * after the checkpoint, as TLC goes on after a checkpoint.
+	 *
+	 * @return the directory of the graph
+	 */
+	private File writeCheckpoint() throws IOException {
+		final File metadir = createTempDirectory();
+		final int tidx = getTableauIndex();
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		final GraphNode node = new GraphNode(1L, tidx);
+		node.addTransition(2L, tidx, NUMBER_OF_SOLUTIONS, NUMBER_OF_ACTIONS, NO_ACTIONS, NUMBER_OF_ACTIONS, 0);
+		dg.addNode(node);
+		dg.addNode(new GraphNode(2L, tidx));
+		addInMemoryRecords(dg);
+		dg.beginChkpt();
+		dg.commitChkpt();
+		dg.addNode(new GraphNode(3L, tidx));
+		dg.close();
+		return metadir;
+	}
+
+	/**
+	 * Adds to the graph's node-pointer table the records that are in memory
+	 * only. A graph without a tableau has none.
+	 */
+	protected void addInMemoryRecords(final AbstractDiskGraph dg) {
+		// None.
+	}
+
+	/**
+	 * @return the number of bytes in which a checkpoint holds the records of
+	 *         {@link #addInMemoryRecords(AbstractDiskGraph)}
+	 */
+	protected int getInMemoryRecordsLength() {
+		return 0;
+	}
+
+	/**
+	 * Asserts that the given graph, recovered from the checkpoint of
+	 * {@link #writeCheckpoint()}, holds what the checkpoint holds.
+	 */
+	protected void assertRecovered(final AbstractDiskGraph dg) throws IOException {
+		final int tidx = getTableauIndex();
+		dg.makeNodePtrTbl();
+		assertTrue(dg.getPtr(1L, tidx) >= 0);
+		assertTrue(dg.getPtr(2L, tidx) >= 0);
+		assertEquals(-1L, dg.getPtr(3L, tidx));
+		final GraphNode node = dg.getNode(1L, tidx);
+		assertEquals(1, node.succSize());
+		assertTrue(node.transExists(2L, tidx));
+	}
+
+	/**
+	 * Asserts that a recovery from the checkpoint in the given directory is
+	 * refused for the given reason, and that the refusal leaves the graph's files
+	 * as they are.
+	 */
+	private void assertRefused(final File metadir, final String reason) throws IOException {
+		final long nodes = nodeFile(metadir).length();
+		final long ptrs = ptrFile(metadir).length();
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		try {
+			dg.recover();
+			fail("Recovered from a checkpoint of " + chkptFile(metadir).length() + " bytes.");
+		} catch (TLCRuntimeException e) {
+			assertEquals(EC.TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH, e.errorCode);
+			assertEquals(chkptFile(metadir).getAbsolutePath(), e.parameters[0]);
+			assertTrue(e.parameters[1], e.parameters[1].contains(reason));
+			assertTrue(e.getMessage(), e.getMessage().contains("Start the run over"));
+		} finally {
+			dg.close();
+		}
+		assertEquals(nodes, nodeFile(metadir).length());
+		assertEquals(ptrs, ptrFile(metadir).length());
+	}
+
+	private static File chkptFile(final File metadir) {
+		return new File(metadir, "dgraph_" + NUMBER_OF_SOLUTIONS + ".chkpt");
+	}
+
+	private static File nodeFile(final File metadir) {
+		return new File(metadir, "nodes_" + NUMBER_OF_SOLUTIONS);
+	}
+
+	private static File ptrFile(final File metadir) {
+		return new File(metadir, "ptrs_" + NUMBER_OF_SOLUTIONS);
 	}
 }
