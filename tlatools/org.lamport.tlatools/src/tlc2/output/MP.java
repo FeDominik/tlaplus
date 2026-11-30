@@ -757,8 +757,8 @@ public class MP
             b.append("Progress report thread died.");
             break;
 
-        case EC.TLC_AAAAAAA:
-            b.append("AAAAAA");
+        case EC.TLC_LIVE_GRAPH_RECOVER:
+            b.append("Recovering liveness graph %1% of %2% from the checkpoint.");
             break;
         case EC.TLC_REGISTRY_INIT_ERROR:
             b.append("TLA+ Registry initialization error. The name %1% is already in use.");

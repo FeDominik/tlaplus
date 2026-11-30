@@ -116,6 +116,8 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 		assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_START));
 		// Recovery completed. 1300 states examined. 101 states on queue.
 		assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKPOINT_RECOVER_END, "1300", "101"));
+		// Recovering liveness graph 1 of 1 from the checkpoint.
+		assertTrue(recorder.recordedWithStringValues(EC.TLC_LIVE_GRAPH_RECOVER, "1", "1"));
 		// ModelChecker has finished and generated the expected amount of states
 		assertTrue(recorder.recorded(EC.TLC_FINISHED));
 		assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, "4639", "1566","0"));

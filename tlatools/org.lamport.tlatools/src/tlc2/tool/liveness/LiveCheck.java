@@ -458,7 +458,7 @@ public class LiveCheck implements ILiveCheck {
 	 */
 	public void recover() throws IOException {
 		for (int i = 0; i < checker.length; i++) {
-			MP.printMessage(EC.TLC_AAAAAAA);
+			MP.printMessage(EC.TLC_LIVE_GRAPH_RECOVER, String.valueOf(i + 1), String.valueOf(checker.length));
 			checker[i].getDiskGraph().recover();
 		}
 	}
