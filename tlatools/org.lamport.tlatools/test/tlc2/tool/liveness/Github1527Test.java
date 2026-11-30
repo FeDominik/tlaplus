@@ -101,8 +101,8 @@ public class Github1527Test extends ModelCheckerTestCase {
 	@Test
 	public void testSpec() {
 		assertTrue(recorder.recorded(EC.TLC_CHECKPOINT_RECOVER_START));
-		// Recovery completed. 204 states examined. 1 states on queue.
-		assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKPOINT_RECOVER_END, "204", "1"));
+		// Recovery completed. 397 states examined. 1 states on queue.
+		assertTrue(recorder.recordedWithStringValues(EC.TLC_CHECKPOINT_RECOVER_END, "397", "1"));
 		assertTrue(recorder.recorded(EC.TLC_FINISHED));
 		assertTrue(recorder.recordedWithStringValues(EC.TLC_STATS, "1002", "1001", "0"));
 		assertFalse(recorder.recorded(EC.GENERAL));

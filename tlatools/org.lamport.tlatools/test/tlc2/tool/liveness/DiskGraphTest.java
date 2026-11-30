@@ -26,6 +26,7 @@
 
 package tlc2.tool.liveness;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
@@ -356,6 +357,8 @@ public class DiskGraphTest {
 		dg = getDiskGraph(metadir);
 		dg.recover();
 		assertEquals(sizeAtCheckpoint, dg.getSizeOnDisk());
+		// The graph has no initial node, and neither has its checkpoint.
+		assertEquals(0, dg.getInitNodes().size());
 
 		dg.makeNodePtrTbl();
 		assertTrue(dg.getPtr(1L, tidx) >= 0);
@@ -364,8 +367,9 @@ public class DiskGraphTest {
 
 	/*
 	 * The checkpoint of a graph is the mark and the version of its format, the
-	 * positions of the graph's two files, the part of the node-pointer table
-	 * that is in memory only, and the end mark. A whole checkpoint recovers.
+	 * positions of the graph's two files, the initial nodes as the number of
+	 * their elements and the elements, the part of the node-pointer table that
+	 * is in memory only, and the end mark. A whole checkpoint recovers.
 	 */
 	@Test
 	public void testRecoverWholeCheckpoint() throws IOException {
@@ -376,9 +380,14 @@ public class DiskGraphTest {
 		assertEquals(AbstractDiskGraph.CHKPT_VERSION, dis.readInt());
 		final long nodeRAFPos = dis.readLong();
 		final long nodePtrRAFPos = dis.readLong();
+		final long[] initNodes = getCheckpointedInitNodes();
+		assertEquals(initNodes.length, dis.readInt());
+		for (int i = 0; i < initNodes.length; i++) {
+			assertEquals(initNodes[i], dis.readLong());
+		}
 		assertEquals(AbstractDiskGraph.CHKPT_END_MARK,
 				new DataInputStream(new ByteArrayInputStream(whole, whole.length - 8, 8)).readLong());
-		assertEquals(getInMemoryRecordsLength(), whole.length - 8 - 4 - 8 - 8 - 8);
+		assertEquals(getInMemoryRecordsLength(), whole.length - INIT_NODES_OFFSET - 4 - 8 * initNodes.length - 8);
 		assertTrue(nodeRAFPos < nodeFile(metadir).length());
 		assertTrue(nodePtrRAFPos < ptrFile(metadir).length());
 
@@ -388,6 +397,41 @@ public class DiskGraphTest {
 		assertEquals(nodePtrRAFPos, ptrFile(metadir).length());
 		assertRecovered(dg);
 		dg.close();
+	}
+
+	/*
+	 * A recovered graph holds the initial nodes of the graph that wrote the
+	 * checkpoint, in their order, and no others: TLC does not generate the
+	 * initial states again when it recovers.
+	 */
+	@Test
+	public void testRecoverInitNodes() throws IOException {
+		final File metadir = writeCheckpoint();
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		assertEquals(0, dg.getInitNodes().size());
+		dg.recover();
+		assertArrayEquals(getCheckpointedInitNodes(), toArray(dg.getInitNodes()));
+		dg.close();
+	}
+
+	/*
+	 * A graph that holds initial nodes before it recovers has been given them
+	 * by a TLC that still generates the initial states at a recovery. The
+	 * recovery throws rather than add the checkpoint's beside them.
+	 */
+	@Test
+	public void testRecoverIntoGraphWithInitNodes() throws IOException {
+		final File metadir = writeCheckpoint();
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		dg.addInitNode(1L, getTableauIndex());
+		try {
+			dg.recover();
+			fail("Recovered the initial nodes into a graph that holds one.");
+		} catch (IllegalStateException e) {
+			assertTrue(e.getMessage(), e.getMessage().contains(chkptFile(metadir).getName()));
+		} finally {
+			dg.close();
+		}
 	}
 
 	/*
@@ -436,10 +480,11 @@ public class DiskGraphTest {
 		final File metadir = writeCheckpoint();
 		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
 		// The positions.
-		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(whole, 8 + 4, 8 + 4 + 16));
+		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(whole, 8 + 4, INIT_NODES_OFFSET));
 		assertRefused(metadir, "lacks the mark");
-		// The positions and the part of the table, without the end mark.
-		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(whole, 8 + 4, whole.length - 8));
+		// The positions and the part of the table.
+		final byte[] version1 = withoutInitNodes(whole);
+		Files.write(chkptFile(metadir).toPath(), Arrays.copyOfRange(version1, 8 + 4, version1.length - 8));
 		assertRefused(metadir, "lacks the mark");
 	}
 
@@ -447,12 +492,41 @@ public class DiskGraphTest {
 	public void testRefuseCheckpointOfAnotherVersion() throws IOException {
 		final File metadir = writeCheckpoint();
 		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
-		for (final int version : new int[] { 0, AbstractDiskGraph.CHKPT_VERSION + 1, -1 }) {
+		for (final int version : new int[] { 0, 1, AbstractDiskGraph.CHKPT_VERSION + 1, -1 }) {
 			final byte[] other = whole.clone();
 			ByteBuffer.wrap(other).putInt(8, version);
 			Files.write(chkptFile(metadir).toPath(), other);
 			assertRefused(metadir, "version " + version + " of its format");
 		}
+		// The checkpoint as version 1 of the format wrote it, without the initial
+		// nodes.
+		final byte[] version1 = withoutInitNodes(whole);
+		ByteBuffer.wrap(version1).putInt(8, 1);
+		Files.write(chkptFile(metadir).toPath(), version1);
+		assertRefused(metadir, "version 1 of its format");
+	}
+
+	/*
+	 * A checkpoint whose initial nodes are of a number of elements that
+	 * beginChkpt does not write: a negative number, or an odd one, since each
+	 * node is a fingerprint and a tableau index.
+	 */
+	@Test
+	public void testRefuseUnreadableInitNodes() throws IOException {
+		final File metadir = writeCheckpoint();
+		final byte[] whole = Files.readAllBytes(chkptFile(metadir).toPath());
+		final int count = getCheckpointedInitNodes().length;
+		for (final int other : new int[] { -1, -count, Integer.MIN_VALUE, count - 1, count + 1, 1 }) {
+			final byte[] bytes = whole.clone();
+			ByteBuffer.wrap(bytes).putInt(INIT_NODES_OFFSET, other);
+			Files.write(chkptFile(metadir).toPath(), bytes);
+			assertRefused(metadir, "a record that this TLC does not write");
+		}
+		Files.write(chkptFile(metadir).toPath(), whole);
+		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		dg.recover();
+		assertRecovered(dg);
+		dg.close();
 	}
 
 	/*
@@ -487,7 +561,14 @@ public class DiskGraphTest {
 	}
 
 	/**
-	 * Writes the checkpoint of a graph that holds two nodes and the records of
+	 * The offset in a checkpoint of the number of the elements of the initial
+	 * nodes: after the mark, the version and the two positions.
+	 */
+	private static final int INIT_NODES_OFFSET = 8 + 4 + 8 + 8;
+
+	/**
+	 * Writes the checkpoint of a graph that holds two nodes, the initial nodes
+	 * {@link #getCheckpointedInitNodes()} and the records of
 	 * {@link #addInMemoryRecords(AbstractDiskGraph)}, and adds a third node
 	 * after the checkpoint, as TLC goes on after a checkpoint.
 	 *
@@ -497,6 +578,10 @@ public class DiskGraphTest {
 		final File metadir = createTempDirectory();
 		final int tidx = getTableauIndex();
 		final AbstractDiskGraph dg = getDiskGraph(metadir.getAbsolutePath());
+		final long[] initNodes = getCheckpointedInitNodes();
+		for (int i = 0; i < initNodes.length; i += 2) {
+			dg.addInitNode(initNodes[i], (int) initNodes[i + 1]);
+		}
 		final GraphNode node = new GraphNode(1L, tidx);
 		node.addTransition(2L, tidx, NUMBER_OF_SOLUTIONS, NUMBER_OF_ACTIONS, NO_ACTIONS, NUMBER_OF_ACTIONS, 0);
 		dg.addNode(node);
@@ -507,6 +592,39 @@ public class DiskGraphTest {
 		dg.addNode(new GraphNode(3L, tidx));
 		dg.close();
 		return metadir;
+	}
+
+	/**
+	 * @return the initial nodes of the checkpoint of
+	 *         {@link #writeCheckpoint()}, as pairs of a fingerprint and a
+	 *         tableau index: the explored state 1, and the state 5, which is
+	 *         on the queue
+	 */
+	private long[] getCheckpointedInitNodes() {
+		final int tidx = getTableauIndex();
+		return new long[] { 1L, tidx, 5L, tidx };
+	}
+
+	/**
+	 * @return the given checkpoint of {@link #writeCheckpoint()} without its
+	 *         initial nodes, as version 1 of the format wrote it, but of the
+	 *         version of this format
+	 */
+	private byte[] withoutInitNodes(final byte[] whole) {
+		final int initNodesLength = 4 + 8 * getCheckpointedInitNodes().length;
+		final byte[] bytes = new byte[whole.length - initNodesLength];
+		System.arraycopy(whole, 0, bytes, 0, INIT_NODES_OFFSET);
+		System.arraycopy(whole, INIT_NODES_OFFSET + initNodesLength, bytes, INIT_NODES_OFFSET,
+				bytes.length - INIT_NODES_OFFSET);
+		return bytes;
+	}
+
+	private static long[] toArray(final LongVec vec) {
+		final long[] elements = new long[vec.size()];
+		for (int i = 0; i < elements.length; i++) {
+			elements[i] = vec.elementAt(i);
+		}
+		return elements;
 	}
 
 	/**
@@ -538,6 +656,7 @@ public class DiskGraphTest {
 		final GraphNode node = dg.getNode(1L, tidx);
 		assertEquals(1, node.succSize());
 		assertTrue(node.transExists(2L, tidx));
+		assertArrayEquals(getCheckpointedInitNodes(), toArray(dg.getInitNodes()));
 	}
 
 	/**

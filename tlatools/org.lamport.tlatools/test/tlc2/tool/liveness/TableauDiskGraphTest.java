@@ -635,13 +635,15 @@ public class TableauDiskGraphTest extends DiskGraphTest {
 		dg.commitChkpt();
 		dg.close();
 
-		// What ModelChecker#recover does.
+		// What ModelChecker#recover does: the graph takes its initial nodes from
+		// the checkpoint.
 		dg = (TableauDiskGraph) getDiskGraph(metadir);
-		dg.addInitNode(explored, 0);
-		dg.recordNode(explored, 0);
-		dg.addInitNode(queuedInit, 0);
-		dg.recordNode(queuedInit, 0);
 		dg.recover();
+		assertEquals(4, dg.getInitNodes().size());
+		assertEquals(explored, dg.getInitNodes().elementAt(0));
+		assertEquals(0L, dg.getInitNodes().elementAt(1));
+		assertEquals(queuedInit, dg.getInitNodes().elementAt(2));
+		assertEquals(0L, dg.getInitNodes().elementAt(3));
 
 		assertTrue(dg.isDone(explored));
 		assertTrue(dg.getPtr(explored, 0) >= 0);
@@ -684,9 +686,11 @@ public class TableauDiskGraphTest extends DiskGraphTest {
 		dg.close();
 		final File chkpt = new File(metadir, "dgraph_" + NUMBER_OF_SOLUTIONS + ".chkpt");
 		final byte[] whole = Files.readAllBytes(chkpt.toPath());
-		// The count of the first record, after the mark, the version and the
-		// two positions.
-		ByteBuffer.wrap(whole).putInt(8 + 4 + 8 + 8, -2);
+		// The count of the first record, after the mark, the version, the two
+		// positions and the count of the elements of the initial nodes, of
+		// which the graph has none.
+		assertEquals(0, ByteBuffer.wrap(whole).getInt(8 + 4 + 8 + 8));
+		ByteBuffer.wrap(whole).putInt(8 + 4 + 8 + 8 + 4, -2);
 		Files.write(chkpt.toPath(), whole);
 
 		final TableauDiskGraph recovered = (TableauDiskGraph) getDiskGraph(metadir.getAbsolutePath());

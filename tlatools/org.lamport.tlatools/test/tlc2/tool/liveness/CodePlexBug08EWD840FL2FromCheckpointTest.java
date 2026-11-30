@@ -131,11 +131,11 @@ public class CodePlexBug08EWD840FL2FromCheckpointTest extends ModelCheckerTestCa
 		assertTrue(recorder.recorded(EC.TLC_COUNTER_EXAMPLE));
 		
 		// The graph grows from the checkpoint's (in checkpoint.zip, the two
-		// files are 41674508 and 638096 bytes long) to one with as many nodes
+		// files are 41675308 and 638096 bytes long) to one with as many nodes
 		// as in the run that is never cut (CodePlexBug08EWD840FL2Test), whose
 		// pointer file is as long. How long the node file gets depends on the
 		// order in which the three workers add the nodes.
-		assertNodesLongerAndPtrSize(41674508L, 831296L);
+		assertNodesLongerAndPtrSize(41675308L, 831296L);
 		
 		// Assert the error trace
 		assertTrue(recorder.recorded(EC.TLC_STATE_PRINT2));

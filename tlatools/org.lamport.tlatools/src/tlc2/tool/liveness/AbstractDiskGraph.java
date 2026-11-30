@@ -93,9 +93,9 @@ public abstract class AbstractDiskGraph {
 	static final long CHKPT_MARK = 0xCC49564547525048L;
 	/**
 	 * The version of the format of the checkpoint, written after
-	 * {@link AbstractDiskGraph#CHKPT_MARK}.
+	 * {@link AbstractDiskGraph#CHKPT_MARK}. Version 1 lacks the initial nodes.
 	 */
-	static final int CHKPT_VERSION = 1;
+	static final int CHKPT_VERSION = 2;
 	/**
 	 * The checkpoint of a graph ends with this mark, so that a checkpoint that
 	 * has been cut short is told from a whole one.
@@ -539,7 +539,20 @@ public abstract class AbstractDiskGraph {
 		this.destroyCache();
 	}
 
-	/* Checkpoint. */
+	/**
+	 * Writes the checkpoint of the graph: the mark and the version of its
+	 * format, the positions of the node file and of the node-pointer file, the
+	 * initial nodes ({@link AbstractDiskGraph#addInitNode(long, int)}) as the
+	 * number of their elements followed by the elements, a fingerprint and a
+	 * tableau index each, the part of the node-pointer table that is in memory
+	 * only ({@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}), and
+	 * the end mark.
+	 * <p>
+	 * The initial nodes are in memory only, and a recovery takes them from the
+	 * checkpoint. It cannot generate them again from the spec: a CONSTRAINT
+	 * that reads TLCGet("distinct"), or an Init that draws from TLC's random
+	 * generator, evaluates otherwise once the run has found states.
+	 */
 	public synchronized final void beginChkpt() throws IOException {
 		this.nodeRAF.flush();
 		this.nodePtrRAF.flush();
@@ -549,6 +562,11 @@ public abstract class AbstractDiskGraph {
 		dos.writeInt(CHKPT_VERSION);
 		dos.writeLong(this.nodeRAF.getFilePointer());
 		dos.writeLong(this.nodePtrRAF.getFilePointer());
+		final int numOfInits = this.initNodes.size();
+		dos.writeInt(numOfInits);
+		for (int i = 0; i < numOfInits; i++) {
+			dos.writeLong(this.initNodes.elementAt(i));
+		}
 		this.writeNodePtrTbl(dos);
 		dos.writeLong(CHKPT_END_MARK);
 		dos.close();
@@ -575,17 +593,17 @@ public abstract class AbstractDiskGraph {
 	 * Recovers the graph from the checkpoint that
 	 * {@link AbstractDiskGraph#beginChkpt()} wrote: the mark and the version of
 	 * its format, the positions of the node file and of the node-pointer file,
-	 * the part of the node-pointer table that is in memory only
-	 * ({@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}), and the end
-	 * mark.
+	 * the initial nodes, the part of the node-pointer table that is in memory
+	 * only ({@link AbstractDiskGraph#writeNodePtrTbl(DataOutputStream)}), and
+	 * the end mark. The graph must hold no initial node yet.
 	 * <p>
 	 * The whole checkpoint is read before the graph changes. A checkpoint that
 	 * lacks the mark, is of another version, ends before its end mark, or does
 	 * not end with it, is refused with
 	 * {@link EC#TLC_CHECKPOINT_RECOVER_LIVENESS_GRAPH}. A recovery from it would
-	 * go on without the part of the table that is in memory only, or would cut
-	 * the graph's files at the positions that a file of zeros holds, and the
-	 * recovered run could miss a violation.
+	 * go on without the initial nodes or the part of the table that is in
+	 * memory only, or would cut the graph's files at the positions that a file
+	 * of zeros holds, and the recovered run could miss a violation.
 	 */
 	public final void recover() throws IOException {
 		final File chkpt = new File(this.chkptName + ".chkpt");
@@ -604,9 +622,10 @@ public abstract class AbstractDiskGraph {
 
 	/**
 	 * Reads all of the given checkpoint, and refuses it unless it is whole and
-	 * of this format. With apply, it puts the part of the node-pointer table
-	 * that the checkpoint holds into the table, which has been made from the
-	 * node-pointer file before.
+	 * of this format. With apply, it adds the initial nodes that the checkpoint
+	 * holds to the graph, which must hold none yet, and puts the part of the
+	 * node-pointer table that the checkpoint holds into the table, which has
+	 * been made from the node-pointer file before.
 	 *
 	 * @return the positions of the node file and of the node-pointer file
 	 */
@@ -623,7 +642,7 @@ public abstract class AbstractDiskGraph {
 						+ "reads version " + CHKPT_VERSION + " alone: another TLC has written it, or it is damaged");
 			}
 			final long[] pos = new long[] { dis.readLong(), dis.readLong() };
-			if (pos[0] < 0 || pos[1] < 0 || !this.readNodePtrTbl(dis, apply)) {
+			if (pos[0] < 0 || pos[1] < 0 || !this.readInitNodes(dis, apply) || !this.readNodePtrTbl(dis, apply)) {
 				throw refuseChkpt(chkpt, "the file holds a record that this TLC does not write: it is unreadable");
 			}
 			if (dis.readLong() != CHKPT_END_MARK) {
@@ -636,6 +655,31 @@ public abstract class AbstractDiskGraph {
 		} catch (EOFException e) {
 			throw refuseChkpt(chkpt, "the file ends before the end mark of its format: it has been cut short");
 		}
+	}
+
+	/**
+	 * Reads the initial nodes that {@link AbstractDiskGraph#beginChkpt()} wrote
+	 * and, with apply, adds them to the graph.
+	 *
+	 * @return false if what it has read is not what beginChkpt writes
+	 */
+	private boolean readInitNodes(final DataInputStream dis, final boolean apply) throws IOException {
+		final int cnt = dis.readInt();
+		// Each initial node is a pair of a fingerprint and a tableau index.
+		if (cnt < 0 || cnt % 2 != 0) {
+			return false;
+		}
+		if (apply && !this.initNodes.isEmpty()) {
+			throw new IllegalStateException(
+					"The graph holds initial nodes before it recovers those of " + this.chkptName + ".chkpt.");
+		}
+		for (int i = 0; i < cnt; i++) {
+			final long elem = dis.readLong();
+			if (apply) {
+				this.initNodes.addElement(elem);
+			}
+		}
+		return true;
 	}
 
 	private static TLCRuntimeException refuseChkpt(final File chkpt, final String reason) {

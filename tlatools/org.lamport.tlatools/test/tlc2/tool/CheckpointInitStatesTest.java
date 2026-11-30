@@ -31,9 +31,9 @@ import util.ToolIO;
 import util.UniqueString;
 
 /**
- * A recovery adds to the liveness graph the initial states that the start of
- * the run added: the states in the model, and of the states with one
- * fingerprint the first (see {@link ModelChecker#recover()}).
+ * A recovered liveness graph holds the initial nodes that the start of the run
+ * added: of the states in the model, and of the states with one fingerprint
+ * the first (see {@link tlc2.tool.liveness.AbstractDiskGraph#beginChkpt()}).
  * <p>
  * Each test runs a spec to its end, runs it again slowly and takes checkpoints
  * on the way, and recovers from each checkpoint. A recovered run has to end as
